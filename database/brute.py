@@ -33,7 +33,7 @@ class BruteDatabaseImage:
     @property
     def copy(self) -> BruteDatabaseImage:
         repository_instance = {}
-        for repo_name, repo_instances in self.repository_instance:
+        for repo_name, repo_instances in self.repository_instance.items():
             repository_instance[repo_name] = {
                 instance_name: instance.copy for instance_name, instance in repo_instances.items()
             }
@@ -117,7 +117,6 @@ class BruteDatabase(Database):
             line = file.readline()
             while line:
                 (
-                    repository_name,
                     file_record_id,
                     name,
                     suffix,
@@ -142,9 +141,20 @@ class BruteDatabase(Database):
                     md5=md5,
                 )
                 line = file.readline()
+        # 从父指针重建 children_id，保证加载后内存中的目录树完整
+        for record in file_record.values():
+            if record.directory_file_record_id is not None:
+                parent = file_record.get(record.directory_file_record_id)
+                if parent is not None:
+                    parent.children_id[record.full_name] = record.file_record_id
+
+        next_file_record_id = (max(file_record.keys()) + 1) if file_record else 0
         return BruteDatabaseImage(
             repository=repository,
-            repository_root=repository_root
+            repository_instance=repository_instance,
+            repository_root=repository_root,
+            file_record=file_record,
+            next_file_record_id=next_file_record_id
         )
 
     def save_current_image_to_database(self):
@@ -203,7 +213,7 @@ class BruteDatabase(Database):
             with open(main_repository_instance_file_path, 'w', encoding='utf-8') as file:
                 for repository_name, repository_instances in image.repository_instance.items():
                     for instance_name, instance in repository_instances.items():
-                        file.write(f'{instance_name}/{repository_name}/{instance.path}\n')
+                        file.write(f'{repository_name}/{instance_name}/{instance.path or ""}\n')
             with open(main_file_record_path, 'w', encoding='utf-8') as file:
                 for file_record in image.file_record.values():
                     assert file_record.file_record_id is not None
@@ -301,11 +311,18 @@ class BruteDatabase(Database):
         return list(self._current_image.repository.values()).copy()
 
     def delete_repository(self, name: str):
-        if name not in self._current_image.repository.keys():
-            DataError(f'并未找到名字为{name}的仓库')
-        if name in self._current_image.repository_root.keys():
-            DataError(f'仍存在{name}仓库的文件记录，无法删除')
-        self._current_image.repository.pop(name)
+        image = self._current_image
+        assert name in image.repository.keys() or DataError(f'并未找到名字为{name}的仓库')
+        root_id = image.repository_root.get(name)
+        if root_id is not None:
+            root = image.file_record.get(root_id)
+            assert root is None or not root.children_id or DataError(f'仍存在{name}仓库的文件记录，无法删除')
+        assert not image.repository_instance.get(name) or DataError(f'仍存在{name}仓库的实例记录，无法删除')
+        image.repository.pop(name)
+        image.repository_root.pop(name, None)
+        image.repository_instance.pop(name, None)
+        if root_id is not None:
+            image.file_record.pop(root_id, None)
         return True
 
     def is_repository_instance_exists(self, repository_name: str, instance_name: str) -> bool:
@@ -320,11 +337,10 @@ class BruteDatabase(Database):
             instance_name: str,
             path: str
     ) -> bool:
-        repository_instance = self._current_image.repository_instance.get(repository_name, None)
-        assert repository_instance is not None, OperationError(f'名字为{repository_name}的仓库不存在')
-        assert instance_name not in repository_instance.keys() or \
+        repository_instances = self._find_repository_instances(repository_name)
+        assert instance_name not in repository_instances.keys() or \
                OperationError(f'{repository_name}中已经存在{instance_name}实例')
-        repository_instance[instance_name] = RepositoryInstance(repository_name, instance_name, path)
+        repository_instances[instance_name] = RepositoryInstance(repository_name, instance_name, path)
         return True
 
     def _find_repository_instances(self, repository_name: str) -> Dict[str, RepositoryInstance]:
@@ -411,8 +427,15 @@ class BruteDatabase(Database):
     def delete_file_records(self, file_records: List[FileRecord]) -> int:
         image = self._current_image
         for each in file_records:
-            assert each.file_record_id in image.file_record.keys() or \
+            assert each.file_record_id is not None and each.file_record_id in image.file_record.keys() or \
                    DataError(f'找不到{each}的文件记录')
+            assert not each.children_id or DataError(f'不能删除仍包含子记录的目录：{each}')
+        for each in file_records:
+            record = image.file_record.pop(each.file_record_id)
+            if record.directory_file_record_id is not None:
+                parent = image.file_record.get(record.directory_file_record_id)
+                if parent is not None:
+                    parent.children_id.pop(record.full_name, None)
         return len(file_records)
 
     def all_file_records(self) -> List[FileRecord]:
@@ -516,7 +539,7 @@ class BruteDatabase(Database):
     def _find_file_in_directory(self, record_property: str, keyword: str, record: FileRecord):
         image = self._current_image
         res = []
-        for child_file_record_id in record.children_id:
+        for child_file_record_id in record.children_id.values():
             child_file_record: FileRecord = image.file_record[child_file_record_id]
             property_value = getattr(child_file_record, record_property)
             if keyword in property_value:
@@ -549,7 +572,7 @@ class BruteDatabase(Database):
                 return [file_record.file_record_id]
             return []
         res = []
-        for child_id in file_record.children_id:
+        for child_id in file_record.children_id.values():
             child_record: FileRecord = image.file_record[child_id]
             res.extend(self._query_directory_file_record_ids_by_size_and_md5(
                 child_record, size, md5

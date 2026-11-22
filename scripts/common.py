@@ -16,8 +16,12 @@ from base import FileRecord, RepositoryInstance
 
 
 class MakeDirectoryScript(SingleTransactionScript):
-    def before_transaction(self, name: str, desc: str, *args):
-        self.check_empty_args(*args)
+    def before_transaction(self, *args):
+        assert len(args) == 2, OperationError('创建文件仓库需要两个参数：名字，描述')
+        name, desc = args
+        assert isinstance(name,str) and isinstance(desc, str), OperationError(
+            f'名字和描述必须为字符串，但是名字为：{name}，描述为：{desc}'
+        )
         assert 0 < len(name) <= 255 and 0 < len(desc) <= 255, OperationError('名字和描述不能为空，且长度不能超过255')
 
     def transaction_action(self, name: str, desc: str) -> int:
@@ -164,8 +168,8 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
             except (JSONDecodeError, FileNotFoundError):
                 raise OperationError(
                     f'该目录下存在由本程序维护的.lyl232fm文件夹：{fm_dir}，但无法读取出有效信息，请删除该.lyl232fm文件夹')
-
-            if (repository_name is not None and info['repository_name'] != repository_name) or (
+            print(f'info', info)
+            if (repository_name is not None and info['repository'] != repository_name) or (
                     instance_name is not None and info['instance_name'] != instance_name
             ):
                 repository_name = repository_name or 'None'
@@ -832,8 +836,12 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
 
     def _create_or_update_repository_instance(self, repository_name: str, instance_name: str, path: str):
         try:
-            assert self.db.update_repository_instance(repository_name, instance_name, path) or \
+            if self.db.is_repository_instance_exists(repository_name, instance_name):
+                assert self.db.update_repository_instance(repository_name, instance_name, path) or \
                    RunTimeError(f'更新仓库实例：{repository_name}/{instance_name}/{path} 失败！')
+            else:
+                assert self.db.new_repository_instance(repository_name, instance_name, path), \
+                    RunTimeError(f'创建仓库实例：{repository_name}/{instance_name}/{path} 失败！')
         except DataError:
             assert self.db.new_repository_instance(
                 repository_name=repository_name,
