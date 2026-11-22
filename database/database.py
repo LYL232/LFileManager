@@ -57,6 +57,20 @@ class Database(metaclass=ABCMeta):
         :return: None
         """
 
+    @abstractmethod
+    def dump_database(self, directory_path: str):
+        """
+        导出数据库到指定目录
+        :param directory_path: 输出目录，必须不存在
+        """
+
+    @abstractmethod
+    def restore_database(self, directory_path: str):
+        """
+        从指定目录恢复数据库
+        :param directory_path: 之前 dump_database 导出的目录
+        """
+
     def new_repository(self, name: str, desc: str) -> bool:
         """
         创建一个新的需要管理的仓库，做基本检查之后调用_new_repository
@@ -253,11 +267,9 @@ class Database(metaclass=ABCMeta):
         """
 
     @abstractmethod
-    def query_common_md5_files(self, file_records: List[FileRecord]) -> \
-            Dict[str, List[FileRecord]]:
+    def query_common_md5_files(self) -> Dict[str, List[FileRecord]]:
         """
         查询所有拥有相同大小和md5的文件记录id
-        :param file_records: 文件记录
         :return: [md5] -> [file_record]
         """
 

@@ -2,6 +2,7 @@ from .base import BaseScript, DataBaseScript, SingleTransactionScript, FileMD5Co
 from .database import InitializeDataBaseScript, ClearDataBaseScript, DumpDatabaseScript
 from .common import (
     MakeRepositoryInstanceScript,
+    SyncRepositoryInstanceScript,
     CancelManagementScript,
     MakeDirectoryScript,
     RemoveRepositoryScript,
@@ -9,7 +10,7 @@ from .common import (
     QueryFileRecordScript,
     QueryRedundantFileScript,
     QuerySizeScript,
-    FindInFileDirectorPathScript, FindInNameScript, FindInSuffixScript,
+    FindInNameScript, FindInSuffixScript,
     QueryDirectoryFileRecordsExistenceScript
 )
 
@@ -17,6 +18,8 @@ SCRIPTS = {
     'init_db': InitializeDataBaseScript,
     'clear_db': ClearDataBaseScript,
     'mkins': MakeRepositoryInstanceScript,
+    'sync': SyncRepositoryInstanceScript,
+    'manage': SyncRepositoryInstanceScript,
     'cm': CancelManagementScript,
     'mkrepo': MakeDirectoryScript,
     'rm': RemoveRepositoryScript,
@@ -25,7 +28,6 @@ SCRIPTS = {
     'size': QuerySizeScript,
     'dump_db': DumpDatabaseScript,
     'qrf': QueryRedundantFileScript,
-    'fid': FindInFileDirectorPathScript,
     'fin': FindInNameScript,
     'fis': FindInSuffixScript,
     'qde': QueryDirectoryFileRecordsExistenceScript,

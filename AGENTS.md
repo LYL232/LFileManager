@@ -40,35 +40,37 @@
 - `scripts/base.py`：新增 `insert_file_records_with_md5`；`file_record_output_lines` 不再重复拼文件名。
 - `scripts/common.py`：`mkins` 首次导入走 `(路径, 记录)`；`_compare_local_records_to_db_records` 的 `local_records` 参数改为字典；`_create_or_update_repository_instance` 返回实例对象。
 
-当前可跑通：`init_db -> mkrepo -> mkins（首次导入）-> fr`，`fr` 只列文件且路径正确。
+### 步骤 3：对比/同步分支 + 独立 sync 命令
+
+- 修复数据库非空时的对比逻辑：本地新增入库、冲突覆盖（保留父节点 id）、本地删除后删库记录。
+- `mkins` 现在只登记仓库实例；`sync`/`manage` 负责同步，执行前先输出完整变更清单（`+` 新增 / `-` 删除 / `~` 修改 / 匹配数量），用户确认后才逐项执行。
+- 修复 `.lyl232fm/info` 的 key 一致性与调试输出。
+
+### P1：脚本迁移
+
+- `qrf` 查重迁到新模型：缺 MD5 的文件先计算后更新，随后按 size+md5 分组询问保留哪条；目录节点不参与查重。
+- `size`、`fin`、`fis`、`qde`、`cm` 迁到新模型；`fid` 已移除（`dir_path` 属性废弃）。
+
+### P1：备份恢复
+
+- `dump_db` / `init_db <备份目录>` 直接复用主库四个 csv 文件；`Database` 新增 `dump_database` / `restore_database`。
+- 修复 `delete_database` 用 `os.rmdir` 删不掉非空目录、`initialize_database` 重复执行报错。
+
+当前可跑通的主流程：`init_db -> mkrepo -> mkins -> sync -> fr / ls / qrf / size / fin / fis / qde / cm / dump_db / init_db`。
 
 ## 待办（下一步按此顺序）
 
-1. **步骤 3：对比/同步分支**。`mkins` 在数据库非空时会进入 `_compare_local_records_to_db_records` 及后续 `_common_path_*`、`_unique_*`，这些还是旧逻辑，需按新模型重写；并按设计拆出独立 `sync`/`manage` 命令：先列完整变更清单，逐行确认后执行。
-2. **P1 脚本迁移**：`qrf`、`size`、`fid`/`fin`/`fis`、`qde`、`cm` 从旧 MySQL 接口迁到新模型。
-3. **P1 备份恢复**：重做 `dump_db` / `init_db <备份路径>`，恢复逻辑还在用已删除的 `DirectoryRecord`、`ManagementRecord`。
-4. **P1 存储**：改 JSONL，弃用手写 `,`、`/` 分隔符；修改时间用 `getmtime` float 或 `st_mtime_ns`。
-5. **P2 健壮性**：`assert + SelfRaisingError` 改显式 `raise`（`python -O` 会跳过 assert）；落盘改临时文件 + 原子 rename；命令与文档统一（`lfm.bat`/`lfm.ps1`、readme 中 `repoins` 与代码 `mkins`、补充 sync 说明）；清理死代码；修复小 bug。
+1. **P1 存储**：把主库四个 csv 改成 JSONL（每行一条记录），弃用手写 `,`、`/` 分隔符；修改时间直接用 `getmtime` float 或 `st_mtime_ns`，去掉 `strftime`/`mktime` 往返。
+2. **P2 健壮性**：`assert + SelfRaisingError` 改显式 `raise`（`python -O` 会跳过 assert）；落盘改临时文件 + 原子 rename；命令与文档统一（`lfm.bat`/`lfm.ps1`、readme 中 `repoins` 与代码 `mkins`、补充 sync 说明）；清理死代码；修复小 bug。
 
 ## 已知遗留问题（迁移未完成点）
 
-- `scripts/common.py`：
-  - `_get_repository_instance_from_path` 有调试输出 `print(f'info', info)`，错误信息引用 `info["instance"]`，回退用 `info['name']` / `info['tag']`，与 `_write_repository_instance_info` 写入的 `repository` / `instance_name` 不一致。
-  - `_common_path_match_with_db_md5_action` 调用 `local_record.compute_md5()`（已不存在）。
-  - `_common_path_conflict_action` 用 `query_file_record_split_path(local_record)` 处理本地记录（本地记录未入库，应直接用元组里的路径）。
-  - `_unique_db_records_action` 打印 `each.path`（已不存在）。
-  - `QueryRedundantFileScript` 用 `query_file_by_id`、`query_repository_by_id`、`record.path`、`record.file_id`、`record.directory_id`、`dir_physical_path` 等旧接口。
-  - `CancelManagementScript` 用 `repository_instance_path(tag)`、`remove_repository_instance(tag)` 旧单参数接口。
-  - `QuerySizeScript` 用 `query_repository_size`（已不存在）。
-  - `QueryDirectoryFileRecordsExistenceScript` 用 `FileRecord.get_dir_file_instances`、`record.path`、`record.compute_md5`（已不存在）。
-- `scripts/base.py`：
-  - `_get_valid_repository_instances_paths` 里 `path` 未定义、`reset_management_path` 已不存在。
-  - `_query_safely_delete_file_records` 用 `record.file_id` 和 `record.path`。
-  - `_delete_file_records` 调用 `delete_file_records(file_ids=...)`，实际签名是 `file_records`。
-- `database/database.py`：`query_common_md5_files` 抽象签名带 `file_records` 参数，而 `qrf` 以无参调用；`query_common_*` 目前未排除目录节点。
-- `database/brute.py`：`initialize_repository_instances` 用 `instance.repository`（不存在）且结构错误；`initialize_file_records` 未重建 `children_id`/路径；`delete_database` 用 `os.rmdir` 无法删非空目录；保存失败回退逻辑会移动不存在的目录。
-- `scripts/database.py`：恢复逻辑引用已删除的 `DirectoryRecord`、`ManagementRecord`。
-- 命令入口：`lfm` 是 bash 脚本，Windows 下不可直接执行。
+- `database/brute.py`：
+  - `query_file_record_split_path` 仍会把仓库根记录名拼进路径，`scripts/base.py` 的 `_find_single_file_in_repository_instance_paths`（“从其他实例复制文件”路径）依赖它，需要改为跳过根记录或直接复用 `file_record_path` 缓存。
+  - `initialize_repository_instances` 用 `instance.repository`（不存在）且 key 结构错误；`initialize_file_records` 未重建 `children_id`/路径。这两个方法现在已不被脚本调用（恢复走 `_load_image_from_file`），属死代码，后续清理或删除。
+  - `save_current_image_to_database` 仍非原子：首写主库时若 main 不存在会有边界问题，失败回退会移动不存在的目录（P2 处理）。
+- `scripts/database.py`：重写后残留未使用的 import（`FileRecord`、`Repository`、`RepositoryInstance`、`RunTimeError`），可后续清理。
+- 命令入口与文档：`lfm` 是 bash 脚本，Windows 下不可直接执行；readme 中 `repoins` 与代码 `mkins` 不一致，且未说明 `sync`/`manage`。
 
 ## 验证方式
 

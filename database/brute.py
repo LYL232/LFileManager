@@ -277,6 +277,8 @@ class BruteDatabase(Database):
         return BruteTransaction(self)
 
     def initialize_database(self):
+        if self.is_initialized():
+            return
         print(f'初始化数据库于{self.data_base_root_path}')
         (
             repository_file_path,
@@ -284,7 +286,7 @@ class BruteDatabase(Database):
             repository_instance_file_path,
             file_record_path
         ) = self._get_data_base_file_paths(self.main_database_path)
-        os.makedirs(self.main_database_path, exist_ok=False)
+        os.makedirs(self.main_database_path, exist_ok=True)
         with open(repository_file_path, 'w', encoding='utf-8') as _:
             pass
         with open(repository_root_file_path, 'w', encoding='utf-8') as _:
@@ -302,8 +304,21 @@ class BruteDatabase(Database):
         高危操作：删除所有表
         :return:
         """
-        os.rmdir(self.data_base_root_path)
+        shutil.rmtree(self.data_base_root_path, ignore_errors=True)
+        self._current_image = BruteDatabaseImage()
         self.logger('执行完毕')
+
+    def dump_database(self, directory_path: str):
+        os.makedirs(directory_path, exist_ok=False)
+        for src, dst in zip(
+                self._get_data_base_file_paths(self.main_database_path),
+                self._get_data_base_file_paths(directory_path)
+        ):
+            shutil.copy2(src, dst)
+
+    def restore_database(self, directory_path: str):
+        self._current_image = self._load_image_from_file(directory_path)
+        self.save_current_image_to_database()
 
     def close(self):
         """无需操作"""
@@ -510,33 +525,25 @@ class BruteDatabase(Database):
         return list(self._current_image.repository.values())
 
     def query_common_size_without_md5_files(self) -> Dict[int, List[FileRecord]]:
-        file_records = [each for each in self.all_file_records() if each.md5 == FileRecord.EMPTY_MD5]
         size_classified = {}
-        for record in file_records:
-            if record.directory_file_record_id is None:
-                # 没有父目录说明是根目录
+        for record in self.all_file_records():
+            if record.children_id or record.directory_file_record_id is None:
+                # 目录节点或根目录不参与查重
                 continue
-            size = record.size
-            classified = size_classified.get(size, None)
-            if classified is None:
-                size_classified[size] = classified = []
-            classified.append(record)
-        return {md5: classified for md5, classified in size_classified.items() if len(classified) > 1}
+            if record.md5 != FileRecord.EMPTY_MD5:
+                continue
+            size_classified.setdefault(record.size, []).append(record)
+        return {size: records for size, records in size_classified.items() if len(records) > 1}
 
-    def query_common_md5_files(self, file_records: List[FileRecord]) -> \
-            Dict[str, List[FileRecord]]:
+    def query_common_md5_files(self) -> Dict[str, List[FileRecord]]:
         md5_classified = {}
-        for record in file_records:
-            if record.directory_file_record_id is None or record.md5 == record.EMPTY_MD5:
-                # 没有父目录说明是根目录，没有MD5也跳过
+        for record in self.all_file_records():
+            if record.children_id or record.directory_file_record_id is None:
                 continue
-
-            md5 = record.md5
-            classified = md5_classified.get(md5, None)
-            if classified is None:
-                md5_classified[md5] = classified = []
-            classified.append(record)
-        return {md5: classified for md5, classified in md5_classified.items() if len(classified) > 1}
+            if record.md5 == FileRecord.EMPTY_MD5:
+                continue
+            md5_classified.setdefault(record.md5, []).append(record)
+        return {md5: records for md5, records in md5_classified.items() if len(records) > 1}
 
     def initialize_repositories(self, repositories: List[Repository]) -> int:
         image = self._current_image
@@ -577,13 +584,13 @@ class BruteDatabase(Database):
         return len(mappings)
 
     def find_in_file_path(
-            self, record_property: str, keyword: str, repository_name: Repository = None
+            self, record_property: str, keyword: str, repository_name: str | None = None
     ) -> List[FileRecord]:
         if repository_name is None:
             # 如果没指定就是搜索所有仓库
             res = []
-            for each in self._current_image.repository.values():
-                res.extend(self._find_file_in_repository(record_property, keyword, each))
+            for name in self._current_image.repository.keys():
+                res.extend(self._find_file_in_repository(record_property, keyword, name))
             return res
         return self._find_file_in_repository(record_property, keyword, repository_name)
 
@@ -602,7 +609,7 @@ class BruteDatabase(Database):
         for child_file_record_id in record.children_id.values():
             child_file_record: FileRecord = image.file_record[child_file_record_id]
             property_value = getattr(child_file_record, record_property)
-            if keyword in property_value:
+            if isinstance(property_value, str) and keyword in property_value and not child_file_record.children_id:
                 res.append(child_file_record)
             if len(child_file_record.children_id) > 0:
                 res.extend(self._find_file_in_directory(record_property, keyword, child_file_record))

@@ -19,55 +19,8 @@ class InitializeDataBaseScript(DataBaseScript):
         if dumped_data_path is None or not exists(dumped_data_path):
             return 0
         print(f'正在从{dumped_data_path}读取备份的数据')
-        directory_records = [
-            DirectoryRecord(
-                dir_id=int(dir_id),
-                name=name,
-                desc=des,
-            )
-            for dir_id, name, des in self.read_csv(join(dumped_data_path, 'directory.csv'), True)
-        ]
-        management_records = [
-            ManagementRecord(
-                dir_id=int(dir_id),
-                tag=tag,
-                # 在文件中的反斜杠路径为正斜杠，得替换回来
-                path=path.replace('/', os.path.sep)
-            )
-            for tag, path, dir_id in self.read_csv(join(dumped_data_path, 'management.csv'), True)
-        ]
-        file_records = [
-            FileRecord(
-                file_id=int(file_id),
-                dir_path=dir_path,
-                name=name,
-                suffix=suffix,
-                md5=md5,
-                size=int(size),
-                directory_id=int(dir_id),
-                modified_time=int(modified_timestamp)
-            )
-            for file_id, dir_path, name, suffix, md5, size, dir_id, modified_timestamp
-            in self.read_csv(join(dumped_data_path, 'file.csv'), True)
-        ]
-        if len(file_records) == 0 and len(directory_records) == 0 and len(management_records) == 0:
-            return 0
-        transaction = self.db.begin_transaction()
-        try:
-            directories = self.db.initialize_repositories(directory_records)
-            assert directories == len(directory_records), RunTimeError(
-                f'导入目录记录数据时出错，理应导入{len(directory_records)}条目录记录，但是只导入了{directories}条')
-            managements = self.db.initialize_repository_instances(management_records)
-            assert managements == len(management_records), RunTimeError(
-                f'导入管理记录数据时出错，理应导入{len(management_records)}条目录记录，但是只导入了{managements}条')
-            files = self.db.initialize_file_records(file_records)
-            assert files == len(file_records), RunTimeError(
-                f'导入文件记录数据时出错，理应导入{len(file_records)}条目录记录，但是只导入了{files}条')
-            transaction.commit()
-            print(f'导入了{directories}条目录记录、{managements}条管理记录、{files}条文件记录')
-        except Exception as e:
-            transaction.rollback()
-            raise e
+        self.db.restore_database(dumped_data_path)
+        print('恢复完成')
         return 0
 
 
@@ -107,34 +60,5 @@ class DumpDatabaseScript(DataBaseScript):
     def __call__(self, out_dir: str, *args):
         self.check_empty_args(*args)
         assert not exists(out_dir), OperationError(f'输出目录{out_dir}必须为空。')
-        os.makedirs(out_dir)
-        self.write_csv(
-            join(out_dir, 'directory.csv'),
-            [(record.dir_id, record.name, record.desc) for record in self.db.repositories()],
-            headers=['id', 'name', 'des']
-        )
-        self.write_csv(
-            join(out_dir, 'management.csv'),
-            [
-                (
-                    record.tag,
-                    record.path.replace('\\', '/'),  # 将反斜杠换成正斜杠
-                    record.dir_id
-                )
-                for record in self.db.all_managements()
-            ],
-            headers=['tag', 'path', 'dir_id']
-        )
-        self.write_csv(
-            join(out_dir, 'file.csv'),
-            [
-                (
-                    record.file_id, record.dir_path, record.name,
-                    record.suffix, record.md5, record.size,
-                    record.directory_id, record.modified_time
-                )
-                for record in self.db.all_file_records()
-            ],
-            headers=['id', 'dir_path', 'name', 'suffix', 'md5', 'size', 'dir_id', 'modified_timestamp']
-        )
+        self.db.dump_database(out_dir)
         print(f'数据已写入{out_dir}')

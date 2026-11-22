@@ -99,8 +99,14 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
         assert isdir(path), OperationError(f'{path}不是一个目录')
 
         repository_instance = self._get_repository_instance_from_path(path, repository_name, instance_name)
+        print(
+            f'已登记仓库实例：{repository_instance.repository_name}/'
+            f'{repository_instance.instance_name} -> {repository_instance.path}'
+        )
+        print('请使用 sync 命令将本地文件同步到内存镜像')
+        return 0
 
-        # 获取当前目录的所有文件信息记录
+    def sync_repository_instance(self, repository_instance: RepositoryInstance, path: str) -> int:
         db_records = self.db.repository_file_records(repository_instance.repository_name)
         local_path_records = repository_instance.instance_file_records()
         if len(db_records) == 0:
@@ -125,15 +131,49 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
                 )
             print(f'更新了{created_records}条记录')
             return 0
-        self._compare_local_records_to_db_records(
-            repository_instance, path, dict(local_path_records), db_records
-        )
+
+        local_records = dict(local_path_records)
+        db_by_path = {self.db.query_file_record_path(each): each for each in db_records}
+        local_paths, db_paths = set(local_records.keys()), set(db_by_path.keys())
+        common_path = local_paths & db_paths
+        local_only = local_paths - db_paths
+        db_only = db_paths - local_paths
+        conflict = [
+            p for p in common_path
+            if local_records[p].size != db_by_path[p].size
+            or local_records[p].modified_time != db_by_path[p].modified_time
+        ]
+
+        self._print_sync_preview(local_only, db_only, conflict, len(common_path) - len(conflict))
+        if not self.input_query('是否按上述清单执行同步？'):
+            print('已取消')
+            return 0
+        self._compare_local_records_to_db_records(repository_instance, path, local_records, db_records)
         if self.check_empty_dir(path) and self.input_query('检测到存在空目录，是否删除它们？'):
             self.remove_empty_dir(path)
         return 0
 
+    def _print_sync_preview(self, local_only, db_only, conflict, matched_count):
+        print('=' * 80)
+        print('同步变更清单')
+        print(f'新增(本地有、数据库无): {len(local_only)}')
+        for p in sorted(local_only):
+            print(f'  + {p}')
+        print(f'删除(数据库有、本地无): {len(db_only)}')
+        for p in sorted(db_only):
+            print(f'  - {p}')
+        print(f'修改(两边都有但大小或时间不同): {len(conflict)}')
+        for p in sorted(conflict):
+            print(f'  ~ {p}')
+        print(f'匹配(无需改动): {matched_count}')
+        print('=' * 80)
+
     def _get_repository_instance_from_path(
-            self, path: str, repository_name: str | None, instance_name: str | None
+            self,
+            path: str,
+            repository_name: str | None,
+            instance_name: str | None,
+            allow_create: bool = True
     ) -> RepositoryInstance:
         """
         维护仓库实例信息
@@ -145,6 +185,8 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
         """
         fm_dir = self._find_maintain_directory(path)
         if fm_dir is None:
+            if not allow_create:
+                raise OperationError(f'目标路径{path}不是受管理目录，请先使用mkins登记仓库实例')
             # fm_dir不存在
             assert repository_name is not None, OperationError(
                 f'仓库名字缺失，而且目标路径{path}不存在.lyl232fm文件夹，无法操作')
@@ -169,18 +211,17 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
             except (JSONDecodeError, FileNotFoundError):
                 raise OperationError(
                     f'该目录下存在由本程序维护的.lyl232fm文件夹：{fm_dir}，但无法读取出有效信息，请删除该.lyl232fm文件夹')
-            print(f'info', info)
             if (repository_name is not None and info['repository'] != repository_name) or (
                     instance_name is not None and info['instance_name'] != instance_name
             ):
                 repository_name = repository_name or 'None'
                 instance_name = instance_name or 'None'
                 raise OperationError(
-                    f'该目录属于仓库{info["repository"]}且实例为{info["instance"]}。'
+                    f'该目录属于仓库{info["repository"]}且实例为{info["instance_name"]}。'
                     f'而不是指定的目录{repository_name}且管理标识为{instance_name}，无法操作'
                 )
             # 更新数据库中管理的path字段
-            repository_name, instance_name = repository_name or info['name'], instance_name or info['tag']
+            repository_name, instance_name = repository_name or info['repository'], instance_name or info['instance_name']
             repository_instance = self.transaction(
                 self._create_or_update_repository_instance,
                 repository_name=repository_name,
@@ -242,18 +283,22 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
         unique_paths = sorted(list(unique_paths))
 
         def action_a():
-            file_records = [local_records[each] for each in unique_paths]
+            path_record_pairs = [(each, local_records[each]) for each in unique_paths]
             if self.input_query(
-                    f'这些文件大小共为{self.human_readable_size(sum([each.size for each in file_records]))}，'
+                    f'这些文件大小共为{self.human_readable_size(sum([each.size for _, each in path_record_pairs]))}，'
                     f'是否在输入数据库前计算md5值？'
             ):
-                created = sum(self.file_md5_computing_transactions(
-                    repository_instance, file_records, self.db.new_file_records,
+                created = sum(self.insert_file_records_with_md5(
+                    repository_instance, repository_instance.repository_name, path_record_pairs
                 ))
             else:
-                created = self.transaction(self.db.new_file_records, file_records=file_records)
-            assert created == len(file_records), \
-                RunTimeError(f'理应插入{len(file_records)}条数据库文件记录，但只插入了{created}条')
+                created = self.transaction(
+                    self.db.new_file_records,
+                    repository_instance.repository_name,
+                    file_records=path_record_pairs
+                )
+            assert created == len(path_record_pairs), \
+                RunTimeError(f'理应插入{len(path_record_pairs)}条数据库文件记录，但只插入了{created}条')
             print(f'插入了{created}条文件记录')
             return True
 
@@ -332,11 +377,15 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
                     f'该文件大小为{self.human_readable_size(record.size)}，'
                     f'是否在输入数据库前计算md5值？'
             ):
-                created = sum(self.file_md5_computing_transactions(
-                    repository_instance, [record], self.db.new_file_records,
+                created = sum(self.insert_file_records_with_md5(
+                    repository_instance, repository_instance.repository_name, [(path, record)]
                 ))
             else:
-                created = self.transaction(self.db.new_file_records, file_records=[record])
+                created = self.transaction(
+                    self.db.new_file_records,
+                    repository_instance.repository_name,
+                    file_records=[(path, record)]
+                )
             assert created == 1, RunTimeError(f'理应插入1条数据库文件记录，但插入了{created}条')
             print(f'插入了{created}条文件记录')
             return True
@@ -391,7 +440,7 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
                     md5_records.append(each)
             if len(no_md5_records) > 0:
                 for each in no_md5_records:
-                    print(each.path)
+                    print(self.db.query_file_record_path(each))
                 if self.input_query(
                         '上述文件在数据库中没有MD5值记录，如果删除将无法自动检查是否还有相同内容的文件记录在数据库中，'
                         '是否删除这些文件记录？'
@@ -399,7 +448,7 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
                     self._delete_file_records(no_md5_records)
             if len(md5_records) > 0:
                 for each in md5_records:
-                    print(each.path)
+                    print(self.db.query_file_record_path(each))
                 if self.input_query('将删除上述文件在数据库中的记录，是否继续？'):
                     self._delete_file_records(md5_records)
             return True
@@ -533,14 +582,12 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
                 continue
             other_dir_paths.append(other_instance.path)
         if len(not_exist_path_names) > 0:
-            self.transaction(
-                lambda: (
+            def reset_paths():
+                for instance_name in not_exist_path_names:
                     self.db.reset_repository_instance_path(
-                        repository_instance.repository_name,
-                        instance_name
-                    ) for instance_name in not_exist_path_names
-                )
-            )
+                        repository_instance.repository_name, instance_name
+                    )
+            self.transaction(reset_paths)
 
         found_file_paths, not_found_paths = self._find_file_in_other_managements(
             repository_instance, instance_directory_path, records
@@ -592,7 +639,8 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
         conflict, match_with_md5, match_wo_md5 = {}, {}, {}
         for path in common_path:
             record_pair = (local_record, db_record) = (local_records[path], db_records[path])
-            local_record.file_id = db_record.file_id
+            local_record.file_record_id = db_record.file_record_id
+            local_record.directory_file_record_id = db_record.directory_file_record_id
             if local_record.size == db_record.size and local_record.modified_time == db_record.modified_time:
                 if db_record.md5 != FileRecord.EMPTY_MD5:
                     # 如果数据库中有md5记录
@@ -604,7 +652,7 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
                 conflict[path] = record_pair
 
         self._common_path_match_without_db_md5_action(repository_instance, match_wo_md5)
-        conflict.update(self._common_path_match_with_db_md5_action(match_with_md5))
+        conflict.update(self._common_path_match_with_db_md5_action(repository_instance, match_with_md5))
 
         return self._common_path_conflict_action(
             repository_instance, instance_directory_path, conflict)
@@ -643,8 +691,8 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
             return True
 
         def action_b():
-            for local_record, _ in path2records.values():
-                local_record_path = self.db.query_file_record_split_path(local_record)
+            for path, (local_record, _) in path2records.items():
+                local_record_path = path.strip('/').split('/')
                 if self.remove_single_file(join(instance_directory_path, *local_record_path)):
                     deleted_records.append(local_record)
             return True
@@ -678,11 +726,8 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
 
         def action_remove_all():
             removing_records = []
-            for local_record, _ in path2records.values():
-                real_path = join(
-                    instance_directory_path,
-                    *self.db.query_file_record_split_path(local_record)
-                )
+            for path, (local_record, _) in path2records.items():
+                real_path = join(instance_directory_path, *path.strip('/').split('/'))
                 if not exists(real_path):
                     continue
                 removing_records.append((local_record, real_path))
@@ -753,7 +798,7 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
             )
             real_split_path = (path.split('/')[1:])
             file_other_real_path = self._find_single_file_in_repository_instance_paths(
-                local_record, other_dir_paths)
+                db_record, other_dir_paths)
             file_real_path = join(instance_directory_path, *real_split_path)
             if file_other_real_path is not None:
                 if not self.input_query(
@@ -810,6 +855,7 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
 
     def _common_path_match_with_db_md5_action(
             self,
+            repository_instance: RepositoryInstance,
             path2records: Dict[str, Tuple[FileRecord, FileRecord]]
     ) -> Dict[str, Tuple[FileRecord, FileRecord]]:
         """
@@ -828,7 +874,7 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
         res = {}
         # 计算本地文件的md5值并比较
         for path, (local_record, db_record) in tqdm(path2records.items(), desc='计算本地文件md5值'):
-            md5 = local_record.compute_md5()
+            md5 = repository_instance.compute_file_record_md5(path)
             if md5 != db_record.md5:
                 res[path] = (local_record, db_record)
         print(f'通过比较md5值，共发现{len(res)}个文件的md5值与数据库中的相应记录不同')
@@ -851,6 +897,24 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
         return self.db.find_repository_instance(repository_name, instance_name)
 
 
+class SyncRepositoryInstanceScript(MakeRepositoryInstanceScript):
+    def __call__(
+            self,
+            path: str = '.',
+            repository_name: str | None = None,
+            instance_name: str | None = None,
+            *args, **kwargs
+    ) -> int:
+        self.check_empty_args(*args)
+        self.init_db_if_needed()
+        path = abspath(path)
+        assert isdir(path), OperationError(f'{path}不是一个目录')
+        repository_instance = self._get_repository_instance_from_path(
+            path, repository_name, instance_name, allow_create=False
+        )
+        return self.sync_repository_instance(repository_instance, path)
+
+
 class CancelManagementScript(SingleTransactionScript):
     def before_transaction(self, tag: str, *args):
         self.check_empty_args(*args)
@@ -862,19 +926,23 @@ class CancelManagementScript(SingleTransactionScript):
         :param tag: 管理标识，不能与其他管理标识重复
         :return: 0表示正常
         """
-        path = self.db.repository_instance_path(tag)
-        assert path is not None, OperationError(f'标识：{tag}不存在')
-        if self.db.remove_repository_instance(tag) == 0:
-            return 1
-        fm_path = join(path, '.lyl232fm')
-        if exists(fm_path):
-            try:
-                os.remove(fm_path)
-                return 0
-            except Exception as e:
-                print(f'由于{e}的原因，没能成功删除管理文件夹:{fm_path}')
-        print('请记得删除该目录下的.lyl232fm文件夹')
-        return 0
+        for repository in self.db.repositories():
+            instances = self.db.query_repository_instances(repository.name)
+            if tag not in instances:
+                continue
+            instance = instances[tag]
+            assert self.db.remove_repository_instance(repository.name, tag), \
+                OperationError(f'删除实例：{tag}失败')
+            fm_info = join(instance.path, '.lyl232fm', 'info') if instance.path else None
+            if fm_info and exists(fm_info):
+                try:
+                    os.remove(fm_info)
+                    return 0
+                except Exception as e:
+                    print(f'由于{e}的原因，没能成功删除管理文件夹:{fm_info}')
+            print('请记得删除该目录下的.lyl232fm文件夹')
+            return 0
+        raise OperationError(f'标识：{tag}不存在')
 
 
 class QueryFileRecordScript(DataBaseScript):
@@ -896,82 +964,54 @@ class QueryFileRecordScript(DataBaseScript):
 class QueryRedundantFileScript(FileMD5ComputingScript):
     def __call__(self, *args):
         self.check_empty_args(*args)
-        self._process_common_size_file_ids(self.db.query_common_size_without_md5_files())
-        self._process_common_size_md5_file_ids(self.db.query_common_md5_files())
+        self._process_common_size_file_records(self.db.query_common_size_without_md5_files())
+        self._process_common_size_md5_file_records(self.db.query_common_md5_files())
 
-    def _process_common_size_file_ids(
-            self,
-            size2file_ids: Dict[int, List[int]]
-    ):
-        """
-        拥有相同路径的本地文件记录与数据库文件记录相冲突的文件记录对
-        :param size2file_ids: 大小到文件id的映射
-        :return: size_md5_to_file_record 拥有相同大小和md5值的文件记录
-        """
-        if len(size2file_ids) == 0:
+    def _find_instance_for_record(self, record: FileRecord):
+        """在受管理实例中寻找该文件记录对应的物理路径，找不到返回 None。"""
+        rel = self.db.query_file_record_path(record).strip('/')
+        for repository in self.db.repositories():
+            for instance in self.db.query_repository_instances(repository.name).values():
+                if instance.path is not None and exists(join(instance.path, *rel.split('/'))):
+                    return instance
+        return None
+
+    def _process_common_size_file_records(self, size2records: Dict[int, List[FileRecord]]):
+        """处理大小相同但没有 MD5 的文件记录。"""
+        if len(size2records) == 0:
             return
-        all_file_ids = []
-        for each in size2file_ids.values():
-            all_file_ids.extend(each)
-        file_records = self.db.query_file_by_id(all_file_ids)
-        all_directory = None
+        all_records = [record for records in size2records.values() for record in records]
 
         def action_a():
-            dir_id2records = {}  # 根据目录id分类文件记录
-            for record in file_records.values():
-                dir_id = record.directory_id
-                if dir_id not in dir_id2records.keys():
-                    dir_records = dir_id2records[dir_id] = []
-                else:
-                    dir_records = dir_id2records[dir_id]
-                dir_records.append(record)
-
             found_records, not_found_records = [], []
-            for dir_id, records in dir_id2records.items():
-                dir_paths = self._get_valid_repository_instances_paths(dir_id)
-                # 尝试寻找所有的文件路径
-                for record in records:
-                    found = False
-                    for dp in dir_paths:
-                        real_path = join(dp, *(record.path.split('/')[1:]))
-                        if exists(real_path):
-                            record.dir_physical_path = dp
-                            found_records.append(record)
-                            found = True
-                            break
-                    if not found:
-                        not_found_records.append(record)
+            for record in all_records:
+                instance = self._find_instance_for_record(record)
+                if instance is None:
+                    not_found_records.append(record)
+                    continue
+                record.md5 = instance.compute_file_record_md5(self.db.query_file_record_path(record))
+                found_records.append(record)
 
-            if len(not_found_records) > 0:
-                nonlocal all_directory
-                if all_directory is None:
-                    all_directory = self.db.query_repository_by_id(list(dir_id2records.keys()))
+            if not_found_records:
                 for record in not_found_records:
-                    print(f'{all_directory[record.repository_id].name}:{record.path}')
+                    print(self.db.query_file_record_path(record))
                 input('【注意！】上述文件无法找到对应的物理路径，按下回车以继续')
-            if len(found_records) > 0:
-                updated = sum(self.file_md5_computing_transactions(found_records, self.db.update_file_records))
+            if found_records:
+                updated = self.transaction(self.db.update_file_records, file_records=found_records)
                 print(f'更新了{updated}条数据库记录')
             return True
 
         def action_ls(inputs):
-            nonlocal all_directory
-            if all_directory is None:
-                all_directory_ids = set()
-                for record in file_records.values():
-                    all_directory_ids.add(record.directory_id)
-                all_directory = self.db.query_repository_by_id(list(all_directory_ids))
             outputs = []
-            for size, md5_ids in size2file_ids.items():
+            for size, records in size2records.items():
                 outputs.append(f'大小: {self.human_readable_size(size)}')
-                for file_id in md5_ids:
-                    record = file_records[file_id]
-                    outputs.append(f'{all_directory[record.directory_id].name}:{file_records[file_id].path}')
+                for record in records:
+                    outputs.append(self.db.query_file_record_path(record))
             self.cmd_ls(inputs, outputs)
             return False
 
         self.query_actions(
-            f'共有{len(size2file_ids)}项文件记录至少与其他文件拥有相同的大小而且数据库中没有md5值。请问需要作何处理？',
+            f'共有{len(size2records)}项文件记录至少与其他文件拥有相同的大小而且数据库中没有md5值。请问需要作何处理？',
             {'a': ('计算md5值之后更新入数据库', action_a), },
             {'ls': ('[写入文件路径（可选）]', '列出这些文件的目录路径和大小 [写入指定的文件中]', action_ls)}
         )
@@ -992,7 +1032,7 @@ class QueryRedundantFileScript(FileMD5ComputingScript):
                 size_md5_classified.append(record)
         return size_md5_to_file_records
 
-    def _process_common_size_md5_file_ids(
+    def _process_common_size_md5_file_records(
             self,
             md5_to_file_records: Dict[str, List[FileRecord]]
     ):
@@ -1007,7 +1047,7 @@ class QueryRedundantFileScript(FileMD5ComputingScript):
                 md5_dict = size_md5_to_file_records[size]
                 for md5, records in md5_dict.items():
                     print(f'大小: {self.human_readable_size(size)}，md5：{md5}')
-                    options = [(record, f'{record.repository.name}:{record.path}') for record in records]
+                    options = [(record, self.db.query_file_record_path(record)) for record in records]
                     options.sort(key=lambda x: x[1])
                     print('=' * 120)
                     for i, (_, hint) in enumerate(options):
@@ -1041,14 +1081,10 @@ class QueryRedundantFileScript(FileMD5ComputingScript):
                     to_delete = []
 
                     print('=' * 120)
-                    for i, (record, _) in enumerate(options):
+                    for i, (record, hint) in enumerate(options):
                         if i not in keep_ids:
                             to_delete.append(record)
-                        print(
-                            f'【{i}】{record.repository.name}:'
-                            f'{record.path}',
-                            '将被保留' if i in keep_ids else '将被删除'
-                        )
+                        print(f'【{i}】{hint}', '将被保留' if i in keep_ids else '将被删除')
                     print('=' * 120)
 
                     if self.input_query('上述操作将会修改数据库，请确认'):
@@ -1061,7 +1097,7 @@ class QueryRedundantFileScript(FileMD5ComputingScript):
                 for md5, records in md5_dict.items():
                     outputs.append(f'大小: {self.human_readable_size(size)}，md5：{md5}')
                     for record in records:
-                        outputs.append(f'{record.repository.name}:{record.path}')
+                        outputs.append(self.db.query_file_record_path(record))
             self.cmd_ls(inputs, outputs)
             return False
 
@@ -1081,7 +1117,9 @@ class QuerySizeScript(DataBaseScript):
         :return: 0表示执行正常
         """
         self.check_empty_args(*args)
-        print(self.human_readable_size(self.db.query_repository_size(self.get_repository_by_name_or_local(name))))
+        repository = self.get_repository_by_name_or_local(name)
+        records = self.db.repository_file_records(repository.name)
+        print(self.human_readable_size(sum(each.size for each in records)))
         return 0
 
 
@@ -1104,15 +1142,6 @@ class FindInColumnScript(DataBaseScript, metaclass=ABCMeta):
         """
         :return: 需要查询的字段名称
         """
-
-
-class FindInFileDirectorPathScript(FindInColumnScript):
-    """
-    在父目录路径里查找
-    """
-
-    def _item_name(self) -> str:
-        return 'dir_path'
 
 
 class FindInNameScript(FindInColumnScript):
@@ -1170,14 +1199,15 @@ class QueryDirectoryFileRecordsExistenceScript(FileMD5ComputingScript):
         os.makedirs(abspath(dirname(in_db_path)), exist_ok=True)
         os.makedirs(abspath(dirname(not_in_db_path)), exist_ok=True)
 
-        records = FileRecord.get_dir_file_instances(abspath(path))
+        instance = RepositoryInstance('', '', abspath(path))
+        records = instance.instance_file_records()
         if len(records) == 0:
             return
         with open(in_db_path, 'w', encoding='utf8') as in_db_file:
             with open(not_in_db_path, 'w', encoding='utf8') as not_in_db_file:
                 with open(md5cache_path, 'a+', encoding='utf8') as md5cache_file:
                     self._batch_check_record_in_db(
-                        records, in_db_file, not_in_db_file,
+                        instance, records, in_db_file, not_in_db_file,
                         md5cache_file, md5_cache
                     )
         print(f'在数据库中的文件记录已经写入：{in_db_path}')
@@ -1185,16 +1215,15 @@ class QueryDirectoryFileRecordsExistenceScript(FileMD5ComputingScript):
         print(f'已经计算的文件的md5值缓存在：{md5cache_path}')
 
     def _batch_check_record_in_db(
-            self, records: List[FileRecord],
+            self, instance: RepositoryInstance, records,
             in_db_file, not_in_db_file, md5cache_file,
             md5_cache: Dict[str, str]
     ):
-        for record in tqdm(records, desc='检查文件中'):
-            path = record.path
+        for path, record in tqdm(records, desc='检查文件中'):
             if path in md5_cache.keys():
                 md5 = md5_cache[path]
             else:
-                md5 = record.compute_md5()
+                md5 = instance.compute_file_record_md5(path)
                 md5cache_file.write(f'{path}\\{md5}\n')
             res = self.db.query_file_record_ids_by_size_and_md5(record.size, md5)
             if len(res) > 0:

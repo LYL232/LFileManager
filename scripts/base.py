@@ -400,14 +400,14 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
         to_delete = []
         not_save_to_delete = []
         for record in records:
-            assert record.md5 != FileRecord.EMPTY_MD5 and record.file_id is not None, \
+            assert record.md5 != FileRecord.EMPTY_MD5 and record.file_record_id is not None, \
                 CodingError('检查文件记录是否可以安全删除时需要保证该文件记录的md5值和文件id是有效的')
             same_ids = set(self.db.query_file_record_ids_by_size_and_md5(size=record.size, md5=record.md5))
-            file_id = record.file_id
+            file_id = record.file_record_id
             assert file_id in same_ids, RunTimeError(f'文件记录与数据库不一致：{record}对应的数据库文件记录不存在')
             for each in to_delete:
-                if each.file_id in same_ids:
-                    same_ids.remove(each.file_id)
+                if each.file_record_id in same_ids:
+                    same_ids.remove(each.file_record_id)
             same_ids.remove(file_id)
             to_delete.append(record)
             if len(same_ids) == 0:
@@ -417,7 +417,7 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
             return
         if len(not_save_to_delete) > 0:
             for record in not_save_to_delete:
-                print(record.path)
+                print(self.db.query_file_record_path(record))
             if self.input_query(f'上述的文件记录内容在数据库中没有记录的备份，请问是否删除这些文件记录？'):
                 to_delete.extend(not_save_to_delete)
         self._delete_file_records(to_delete)
@@ -430,7 +430,7 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
         """
         deleted = self.transaction(
             self.db.delete_file_records,
-            file_ids=[each.file_id for each in records]
+            file_records=records
         )
         print(f'删除了{deleted}条文件记录')
 
@@ -454,9 +454,12 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
             if instance.path is None or not exists(instance.path):
                 not_exist_path_repository.append(name)
                 continue
-            other_dir_paths.append(path)
+            other_dir_paths.append(instance.path)
         if len(not_exist_path_repository):
-            self.transaction(self.db.reset_management_path, tags=not_exist_path_repository)
+            def reset_paths():
+                for name in not_exist_path_repository:
+                    self.db.reset_repository_instance_path(repository_name, name)
+            self.transaction(reset_paths)
         return other_dir_paths
 
     def file_record_output_lines(self, file_records: List[FileRecord]) -> List[str]:
