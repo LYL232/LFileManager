@@ -1,6 +1,6 @@
 from __future__ import annotations
 from dataclasses import dataclass
-from typing import List
+from typing import List, Tuple
 from os.path import isdir, join, abspath
 import hashlib
 from os.path import join
@@ -60,52 +60,56 @@ class RepositoryInstance:
                 res.append(file)
         return res
 
-    def get_directory_file_records(self, dir_abs_path: str) -> List[FileRecord]:
+    def get_directory_file_records(self, dir_abs_path: str) -> List[Tuple[str, FileRecord]]:
         """
-        获取指定绝对路径下的所有文件的文件记录
+        递归获取指定绝对路径下的所有文件记录，返回(仓库内相对路径, 文件记录)列表
         :param dir_abs_path: 目录的绝对路径
-        :return: 所有文件的文件记录
+        :return: (相对路径, 文件记录)列表
         """
         if not isdir(dir_abs_path):
             return []
         root_path = abspath(self.path)
         res = []
-        for each in os.listdir(dir_abs_path):
+        for each in sorted(os.listdir(dir_abs_path)):
             file = join(dir_abs_path, each)
             if isdir(file):
                 res.extend(self.get_directory_file_records(file))
             else:
-                res.append(file)
+                relative = os.path.relpath(file, root_path).replace(os.sep, '/')
+                _, name, suffix = FileRecord.format_path(relative)
+                res.append(('/' + relative, FileRecord(
+                    name=name,
+                    suffix=suffix,
+                    size=os.path.getsize(file),
+                    modified_time=float(os.path.getmtime(file)),
+                    md5=FileRecord.EMPTY_MD5,
+                )))
         return res
 
-    def instance_file_records(self) -> List[FileRecord]:
+    def instance_file_records(self) -> List[Tuple[str, FileRecord]]:
         """
-        获取根路径目录下的所有文件记录
-        :return: 该路径下的所有文件对应的文件实例
+        获取该实例根路径目录下的所有文件记录，返回(仓库内相对路径, 文件记录)列表
+        :return: (相对路径, 文件记录)列表
         """
-        if self.path is None:
+        if self.path is None or not isdir(self.path):
             return []
-        dir_path = abspath(self.path)
-        file_paths = self.get_file_paths_of_dir(dir_path)
-        assert all(dir_path in each for each in file_paths)
+        root_path = abspath(self.path)
         res = []
-        for each in file_paths:
-            if dir_path.startswith(f'{dir_path}/.lyl232fm'):
+        for each in sorted(os.listdir(root_path)):
+            if each == '.lyl232fm':
                 continue
-            assert dir_path in each, f'文件路径：{each}中不包含指定物理根目录路径：{dir_path}'
-            date = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(os.path.getmtime(each)))
-            date_obj = datetime.strptime(date, '%Y-%m-%d %H:%M:%S')
-            timestamp = int(time.mktime(date_obj.timetuple()))
-            record = FileRecord(
-                name=name,
-                suffix=suffix,
-                size=os.path.getsize(each),
-                modified_time=timestamp,
-                md5='',
-            )
-            if record.dir_path.startswith('/.lyl232fm/'):
-                continue
-            res.append(record)
+            file = join(root_path, each)
+            if isdir(file):
+                res.extend(self.get_directory_file_records(file))
+            else:
+                _, name, suffix = FileRecord.format_path(each)
+                res.append(('/' + each, FileRecord(
+                    name=name,
+                    suffix=suffix,
+                    size=os.path.getsize(file),
+                    modified_time=float(os.path.getmtime(file)),
+                    md5=FileRecord.EMPTY_MD5,
+                )))
         return res
 
     def compute_file_record_md5(self, file_record_path: str) -> str:

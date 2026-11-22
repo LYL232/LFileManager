@@ -102,31 +102,32 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
 
         # 获取当前目录的所有文件信息记录
         db_records = self.db.repository_file_records(repository_instance.repository_name)
-        local_records = repository_instance.instance_file_records()
+        local_path_records = repository_instance.instance_file_records()
         if len(db_records) == 0:
-            total_size = sum(each.size for each in local_records)
+            total_size = sum(each.size for _, each in local_path_records)
             if self.input_query(
-                    f'有{len(local_records)}个文件共{self.human_readable_size(total_size)}，'
+                    f'有{len(local_path_records)}个文件共{self.human_readable_size(total_size)}，'
                     f'是否计算md5并更新至数据库中？'
             ):
                 created_records = sum(
-                    self.file_md5_computing_transactions(
-                        repository_instance,
-                        local_records,
-                        self.db.new_file_records,
+                    self.insert_file_records_with_md5(
+                        repository_instance, repository_instance.repository_name, local_path_records
                     )
                 )
-                assert created_records == len(local_records), RunTimeError(
-                    f'在往数据库写入数据后，理应写入{len(local_records)}行记录，但只写入了{created_records}行'
+                assert created_records == len(local_path_records), RunTimeError(
+                    f'在往数据库写入数据后，理应写入{len(local_path_records)}行记录，但只写入了{created_records}行'
                 )
             else:
                 created_records = self.transaction(
                     self.db.new_file_records,
-                    file_records=local_records
+                    repository_instance.repository_name,
+                    file_records=local_path_records
                 )
             print(f'更新了{created_records}条记录')
             return 0
-        self._compare_local_records_to_db_records(repository_instance, path, local_records, db_records)
+        self._compare_local_records_to_db_records(
+            repository_instance, path, dict(local_path_records), db_records
+        )
         if self.check_empty_dir(path) and self.input_query('检测到存在空目录，是否删除它们？'):
             self.remove_empty_dir(path)
         return 0
@@ -192,7 +193,7 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
             self,
             repository_instance: RepositoryInstance,
             instance_directory_path: str,
-            local_records: List[FileRecord],
+            local_records: Dict[str, FileRecord],
             db_records: List[FileRecord]
     ):
         """
@@ -203,7 +204,6 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
         :param db_records: 数据库文件记录
         :return:
         """
-        local_records = {self.db.query_file_record_path(each): each for each in local_records}
         db_records = {self.db.query_file_record_path(each): each for each in db_records}
         current_paths = set(local_records.keys())
         db_file_path = set(db_records.keys())
@@ -848,6 +848,7 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
                 instance_name=instance_name,
                 path=path
             ), RunTimeError(f'创建仓库实例：{repository_name}/{instance_name}/{path} 失败！')
+        return self.db.find_repository_instance(repository_name, instance_name)
 
 
 class CancelManagementScript(SingleTransactionScript):

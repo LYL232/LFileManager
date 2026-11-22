@@ -467,7 +467,7 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
         """
         outputs = []
         for record in file_records:
-            path = f'{self.db.query_file_record_path(record)[1:]}{record.name}{record.suffix}'
+            path = self.db.query_file_record_path(record)[1:]
             outputs.append(f'{path}\t{self.human_readable_size(record.size)}\t{record.modified_date}')
         return outputs
 
@@ -518,6 +518,32 @@ class FileMD5ComputingScript(DataBaseScript, metaclass=ABCMeta):
                 last_commit_time = time.time()
         if len(batch) > 0:
             res.append(self.transaction(func, *args, **kwargs, file_records=batch))
+        return res
+
+    def insert_file_records_with_md5(
+            self,
+            repository_instance: RepositoryInstance,
+            repository_name: str,
+            path_record_pairs: List[Tuple[str, FileRecord]]
+    ) -> list:
+        """
+        对尚未入库的本地文件记录计算 MD5 并分批写入数据库。
+        """
+        res, batch = [], []
+        last_commit_time = time.time()
+        for path, record in tqdm(path_record_pairs, desc='计算文件md5值', disable=len(path_record_pairs) < 5):
+            record.md5 = repository_instance.compute_file_record_md5(path)
+            batch.append((path, record))
+            if time.time() - last_commit_time > self.MD5_COMPUTING_SAVE_FREQUENCY:
+                res.append(self.transaction(
+                    self.db.new_file_records, repository_name, file_records=batch
+                ))
+                batch = []
+                last_commit_time = time.time()
+        if len(batch) > 0:
+            res.append(self.transaction(
+                self.db.new_file_records, repository_name, file_records=batch
+            ))
         return res
 
 

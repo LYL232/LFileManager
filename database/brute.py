@@ -6,7 +6,7 @@ from time import time
 from .database import Database, Transaction
 from error import OperationError, DataError, RunTimeError
 import os
-from os.path import exists, join, abspath
+from os.path import exists, join, abspath, dirname
 
 from typing import Dict, List, Tuple, Callable
 from base import Repository, RepositoryInstance, FileRecord
@@ -27,6 +27,9 @@ class BruteDatabaseImage:
     # 所有文件记录:ID到文件记录
     file_record: Dict[int, FileRecord] = field(default_factory=dict)
 
+    # 所有文件记录 ID 到仓库内相对路径（不持久化，加载后在内存中展开）
+    file_record_path: Dict[int, str] = field(default_factory=dict)
+
     # 下一个文件记录ID
     next_file_record_id: int = 0
 
@@ -42,6 +45,7 @@ class BruteDatabaseImage:
             repository_instance=repository_instance,
             repository_root=self.repository_root.copy(),
             file_record={key: value.copy for key, value in self.file_record.items()},
+            file_record_path=self.file_record_path.copy(),
             next_file_record_id=self.next_file_record_id
         )
 
@@ -50,7 +54,7 @@ class BruteDatabase(Database):
     def __init__(self, data_base_root_path: str, logger: Callable = print):
         if data_base_root_path.startswith('%'):
             # 百分号开头的特殊处理，将百分号替换为项目根目录
-            data_base_root_path = abspath(join(__file__, '..', data_base_root_path[1:]))
+            data_base_root_path = abspath(join(dirname(__file__), '..', data_base_root_path[1:]))
         else:
             data_base_root_path = abspath(data_base_root_path)
 
@@ -71,6 +75,29 @@ class BruteDatabase(Database):
             join(directory_path, 'repository_instance.csv'),
             join(directory_path, 'file_record.csv'),
         )
+
+    @staticmethod
+    def _build_file_record_paths(
+            file_record: Dict[int, FileRecord],
+            repository_root: Dict[str, int]
+    ) -> Dict[int, str]:
+        """在内存中展开每个文件记录相对仓库根的路径。"""
+        paths: Dict[int, str] = {}
+        for root_id in repository_root.values():
+            root = file_record.get(root_id)
+            if root is None:
+                continue
+            paths[root_id] = ''
+            stack = [(root_id, '')]
+            while stack:
+                parent_id, parent_path = stack.pop()
+                parent = file_record[parent_id]
+                for child_id in parent.children_id.values():
+                    child = file_record[child_id]
+                    child_path = f'{parent_path}/{child.full_name}' if parent_path else child.full_name
+                    paths[child_id] = child_path
+                    stack.append((child_id, child_path))
+        return paths
 
     @classmethod
     def _load_image_from_file(cls, directory_path: str) -> BruteDatabaseImage:
@@ -154,6 +181,7 @@ class BruteDatabase(Database):
             repository_instance=repository_instance,
             repository_root=repository_root,
             file_record=file_record,
+            file_record_path=cls._build_file_record_paths(file_record, repository_root),
             next_file_record_id=next_file_record_id
         )
 
@@ -323,6 +351,7 @@ class BruteDatabase(Database):
         image.repository_instance.pop(name, None)
         if root_id is not None:
             image.file_record.pop(root_id, None)
+            image.file_record_path.pop(root_id, None)
         return True
 
     def is_repository_instance_exists(self, repository_name: str, instance_name: str) -> bool:
@@ -378,14 +407,43 @@ class BruteDatabase(Database):
         assert found_instance is not None, DataError(f'未找到{repository_name}仓库的{instance_name}实例')
         return found_instance
 
-    def _write_new_file_records(self, file_records: List[FileRecord]) -> int:
-        image = self._current_image
-        for each in file_records:
-            assert each.directory_file_record_id is None or \
-                   each.directory_file_record_id in image.file_record.keys() or \
-                   DataError(f'找不到{each}的父目录')
-            self._new_file_record(each)
+    def _write_new_file_records(self, repository_name: str, file_records: List[Tuple[str, FileRecord]]) -> int:
+        for path, record in file_records:
+            assert record.file_record_id is None or DataError(
+                f'将要创建的文件记录：{record}\n不能有指定的文件id'
+            )
+            components = path.strip('/').split('/')
+            record.directory_file_record_id = self._ensure_directory_path(
+                repository_name, components[:-1]
+            )
+            assert record.directory_file_record_id in self._current_image.file_record.keys() or \
+                   DataError(f'找不到{record}的父目录')
+            self._new_file_record(record)
         return len(file_records)
+
+    def _ensure_directory_path(self, repository_name: str, components: List[str]) -> int:
+        """按路径分量创建缺失的目录记录，返回最终父目录记录 id。"""
+        image = self._current_image
+        assert repository_name in image.repository_root.keys() or DataError(
+            f'名字为{repository_name}的仓库不存在'
+        )
+        current_id = image.repository_root[repository_name]
+        for component in components:
+            current = image.file_record[current_id]
+            child_id = current.children_id.get(component)
+            if child_id is None:
+                directory_record = FileRecord(
+                    name=component,
+                    suffix='',
+                    size=0,
+                    modified_time=0.0,
+                    directory_file_record_id=current_id,
+                    md5=FileRecord.EMPTY_MD5,
+                )
+                self._new_file_record(directory_record)
+                child_id = directory_record.file_record_id
+            current_id = child_id
+        return current_id
 
     def _new_file_record(self, record: FileRecord):
         image = self._current_image
@@ -393,7 +451,13 @@ class BruteDatabase(Database):
         if record.directory_file_record_id is not None:
             directory_record = image.file_record[record.directory_file_record_id]
             directory_record.children_id[record.full_name] = record.file_record_id
-        image.file_record[image.next_file_record_id] = record
+        if record.directory_file_record_id is None:
+            record_path = ''
+        else:
+            parent_path = image.file_record_path.get(record.directory_file_record_id, '')
+            record_path = f'{parent_path}/{record.full_name}' if parent_path else record.full_name
+        image.file_record[record.file_record_id] = record
+        image.file_record_path[record.file_record_id] = record_path
         image.next_file_record_id += 1
 
     def update_file_records(self, file_records: List[FileRecord]) -> int:
@@ -414,7 +478,7 @@ class BruteDatabase(Database):
         res = self._find_directory_file_records(root_file_record)
         assert res[0].file_record_id == root_file_record.file_record_id
         res.pop(0)
-        return res
+        return [each for each in res if not each.children_id]
 
     def _find_directory_file_records(self, file_record: FileRecord) -> List[FileRecord]:
         """找到该文件记录下的所有文件记录"""
@@ -432,6 +496,7 @@ class BruteDatabase(Database):
             assert not each.children_id or DataError(f'不能删除仍包含子记录的目录：{each}')
         for each in file_records:
             record = image.file_record.pop(each.file_record_id)
+            image.file_record_path.pop(record.file_record_id, None)
             if record.directory_file_record_id is not None:
                 parent = image.file_record.get(record.directory_file_record_id)
                 if parent is not None:
@@ -501,14 +566,9 @@ class BruteDatabase(Database):
         return len(records)
 
     def file_record_path(self, record: FileRecord) -> str:
-        res = []
-        directory_file_record_id = record.directory_file_record_id
-        while directory_file_record_id is not None:
-            directory = self._current_image.file_record[directory_file_record_id]
-            res.append(directory)
-            directory_file_record_id = directory.directory_file_record_id
-        res.reverse()
-        return f'{"/".join([each.full_name for each in res])}/{record.full_name}'
+        if record.file_record_id is not None:
+            return self._current_image.file_record_path.get(record.file_record_id, '')
+        return ''
 
     def initialize_repository_root_fire_record(self, mappings: List[Tuple[str, int]]) -> int:
         image = self._current_image

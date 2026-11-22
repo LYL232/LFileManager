@@ -184,26 +184,25 @@ class Database(metaclass=ABCMeta):
         :return: 仓库实例数据
         """
 
-    def new_file_records(self, file_records: List[FileRecord]) -> int:
+    def new_file_records(self, repository_name: str, file_records: List[Tuple[str, FileRecord]]) -> int:
         """
         创建指定的文件记录
-        :param file_records: 需要插入的文件记录列表
+        :param repository_name: 文件记录所属的仓库名字
+        :param file_records: (仓库内相对路径, 文件记录)列表
         :return: 插入的记录数
         """
-        for record in file_records:
+        for _, record in file_records:
             assert record.file_record_id is None or DataError(
                 f'将要创建的文件记录：{record}\n不能有指定的文件id'
             )
-            assert record.directory_file_record_id is not None or DataError(
-                f'将要创建的文件记录：{record}\n必须存在父目录'
-            )
-        return self._write_new_file_records(file_records)
+        return self._write_new_file_records(repository_name, file_records)
 
     @abstractmethod
-    def _write_new_file_records(self, file_records: List[FileRecord]) -> int:
+    def _write_new_file_records(self, repository_name: str, file_records: List[Tuple[str, FileRecord]]) -> int:
         """
         向数据库中写入指定的文件记录
-        :param file_records: 需要插入的文件记录列表
+        :param repository_name: 文件记录所属的仓库名字
+        :param file_records: (仓库内相对路径, 文件记录)列表
         :return: 插入的记录数
         """
 
@@ -342,4 +341,4 @@ class Database(metaclass=ABCMeta):
         :param file_record: 文件记录
         :return: 字符串路径
         """
-        return '/' + ''.join(self.query_file_record_split_path(file_record))
+        return '/' + self.file_record_path(file_record)
