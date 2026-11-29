@@ -12,6 +12,11 @@ from error import ArgumentError, CodingError, RunTimeError, OperationError
 from base import FileRecord, RepositoryInstance, Repository
 
 
+def _normalize_input(text: str) -> str:
+    """去掉输入两端的空白和 BOM，避免管道等自动化场景下误判。"""
+    return text.strip().strip('\ufeff').strip()
+
+
 class BaseScript(metaclass=ABCMeta):
     """
     脚本类：实现__call__方法并返回一个整数
@@ -56,10 +61,8 @@ class BaseScript(metaclass=ABCMeta):
 
     @staticmethod
     def input_query(prompt: str):
-        inputs = input(f'{prompt}\n输入"yes"，"y"，"是"确认执行该动作，其他输入将被视为不执行：').strip()
-        if inputs == 'y' or inputs == 'yes' or inputs == '是':
-            return True
-        return False
+        inputs = _normalize_input(input(f'{prompt}\n输入"yes"，"y"，"是"确认执行该动作，其他输入将被视为不执行：'))
+        return inputs in ('y', 'yes', '是')
 
     @staticmethod
     def human_readable_size(byte_size: int) -> str:
@@ -371,7 +374,7 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
         prompt = '=' * 120 + '\n【询问】：' + prompt + '=' * 120 + '\nlyl232fm:'
 
         while True:
-            inputs = input(prompt).strip()
+            inputs = _normalize_input(input(prompt))
             prompt = 'lyl232fm:'
             _, action = exact_response_actions.get(inputs, (None, None))
             if action is not None:
