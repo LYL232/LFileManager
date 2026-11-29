@@ -623,15 +623,8 @@ class BruteDatabase(Database):
         return res
 
     def query_file_record_split_path(self, file_record: FileRecord) -> List[str]:
-        image = self._current_image
-        res = [file_record.full_name]
-        directory_file_record_id = file_record.directory_file_record_id
-        while directory_file_record_id is not None:
-            directory_file_record = image.file_record[directory_file_record_id]
-            res.append(directory_file_record.full_name)
-            directory_file_record_id = directory_file_record.directory_file_record_id
-        res.reverse()
-        return res
+        path = self.file_record_path(file_record)
+        return path.split('/') if path else []
 
 
 class BruteTransaction(Transaction):

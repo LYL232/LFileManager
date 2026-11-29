@@ -54,6 +54,16 @@ class BruteDatabaseTest(unittest.TestCase):
         self.assertEqual(set(files), {'alpha.txt', 'sub/beta.txt'})
         self.assertEqual(files['sub/beta.txt'].modified_time, 16.5)
 
+    def test_query_file_record_split_path_excludes_root(self):
+        self.db.new_repository('repo1', 'desc-one')
+        self.db.new_file_records('repo1', [
+            ('/alpha.txt', FileRecord('alpha', '.txt', 11, 11.5, md5='a' * 32)),
+            ('/sub/beta.txt', FileRecord('beta', '.txt', 16, 16.5, md5='b' * 32)),
+        ])
+        records = {r.name: r for r in self.db.repository_file_records('repo1')}
+        self.assertEqual(self.db.query_file_record_split_path(records['alpha']), ['alpha.txt'])
+        self.assertEqual(self.db.query_file_record_split_path(records['beta']), ['sub', 'beta.txt'])
+
     def test_new_file_records_rejects_existing_id(self):
         self.db.new_repository('repo1', 'desc-one')
         record = FileRecord('x', '.txt', 1, 1.0, file_record_id=5)
