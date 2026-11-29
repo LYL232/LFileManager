@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import json
 from time import time
 
 from .database import Database, Transaction
@@ -65,15 +66,15 @@ class BruteDatabase(Database):
         self.logger = logger
 
         self._current_image = self._load_image_from_file(self.main_database_path) \
-            if exists(self.main_database_path) else BruteDatabaseImage()
+            if self.is_initialized() else BruteDatabaseImage()
 
     @staticmethod
     def _get_data_base_file_paths(directory_path: str) -> Tuple[str, str, str, str]:
         return (
-            join(directory_path, 'repositories.csv'),
-            join(directory_path, 'repository_root.csv'),
-            join(directory_path, 'repository_instance.csv'),
-            join(directory_path, 'file_record.csv'),
+            join(directory_path, 'repositories.jsonl'),
+            join(directory_path, 'repository_root.jsonl'),
+            join(directory_path, 'repository_instance.jsonl'),
+            join(directory_path, 'file_record.jsonl'),
         )
 
     @staticmethod
@@ -112,62 +113,54 @@ class BruteDatabase(Database):
         repository_instance = {}
         file_record = {}
         with open(repository_file_path, 'r', encoding='utf-8') as file:
-            line = file.readline()
-            while line:
-                name, desc = line.strip().split(',')
-                repository[name] = Repository(name, desc)
-                line = file.readline()
+            for line in file:
+                line = line.strip()
+                if not line:
+                    continue
+                item = json.loads(line)
+                name = item.get('n', item.get('name'))
+                repository[name] = Repository(name, item.get('d', item.get('desc')))
         with open(repository_root_file_path, 'r', encoding='utf-8') as file:
-            line = file.readline()
-            while line:
-                name, root_file_id = line.strip().split(',')
-                repository_root[name] = int(root_file_id)
-                line = file.readline()
+            for line in file:
+                line = line.strip()
+                if not line:
+                    continue
+                item = json.loads(line)
+                name = item.get('n', item.get('name'))
+                repository_root[name] = int(item.get('r', item.get('root_file_id')))
         with open(repository_instance_file_path, 'r', encoding='utf-8') as file:
-            line = file.readline()
-            while line:
-                items = line.strip().split('/')
-                repository_name, instance_name = items[:2]
-                path = '/'.join(items[2:])
-                if len(path) == 0:
-                    path = None
-                repository_instances = repository_instance.get(repository_name, None)
-                if repository_instances is None:
-                    repository_instance[repository_name] = repository_instances = {}
+            for line in file:
+                line = line.strip()
+                if not line:
+                    continue
+                item = json.loads(line)
+                repository_name = item.get('r', item.get('repository_name'))
+                instance_name = item.get('i', item.get('instance_name'))
+                repository_instances = repository_instance.setdefault(repository_name, {})
                 repository_instances[instance_name] = RepositoryInstance(
                     repository_name=repository_name,
                     instance_name=instance_name,
-                    path=path
+                    path=item.get('p', item.get('path'))
                 )
-                line = file.readline()
         with open(file_record_path, 'r', encoding='utf-8') as file:
-            line = file.readline()
-            while line:
-                (
-                    file_record_id,
-                    name,
-                    suffix,
-                    size,
-                    modified_time,
-                    directory_file_record_id,
-                    md5
-                ) = line.strip().split('/')
-                file_record_id = int(file_record_id)
-                size = int(size)
-                modified_time = float(modified_time)
-                directory_file_record_id = int(directory_file_record_id)
-                if directory_file_record_id < 0:
-                    directory_file_record_id = None
+            for line in file:
+                line = line.strip()
+                if not line:
+                    continue
+                item = json.loads(line)
+                file_record_id = int(item.get('id', item.get('file_record_id')))
+                directory_file_record_id = item.get('d', item.get('directory_file_record_id'))
+                if directory_file_record_id is not None:
+                    directory_file_record_id = int(directory_file_record_id)
                 file_record[file_record_id] = FileRecord(
                     file_record_id=file_record_id,
-                    name=name,
-                    suffix=suffix,
-                    size=size,
-                    modified_time=modified_time,
+                    name=item.get('n', item.get('name')),
+                    suffix=item.get('s', item.get('suffix')),
+                    size=int(item.get('z', item.get('size'))),
+                    modified_time=float(item.get('t', item.get('modified_time'))),
                     directory_file_record_id=directory_file_record_id,
-                    md5=md5,
+                    md5=item.get('m', item.get('md5')),
                 )
-                line = file.readline()
         # 从父指针重建 children_id，保证加载后内存中的目录树完整
         for record in file_record.values():
             if record.directory_file_record_id is not None:
@@ -234,28 +227,36 @@ class BruteDatabase(Database):
         try:
             with open(main_repository_file_path, 'w', encoding='utf-8') as file:
                 for name, repository in image.repository.items():
-                    file.write(f'{name},{repository.desc}\n')
+                    file.write(json.dumps(
+                        {'n': name, 'd': repository.desc},
+                        ensure_ascii=False
+                    ) + '\n')
             with open(main_repository_root_file_path, 'w', encoding='utf-8') as file:
                 for name, root_file_id in image.repository_root.items():
-                    file.write(f'{name},{root_file_id}\n')
+                    file.write(json.dumps(
+                        {'n': name, 'r': root_file_id},
+                        ensure_ascii=False
+                    ) + '\n')
             with open(main_repository_instance_file_path, 'w', encoding='utf-8') as file:
                 for repository_name, repository_instances in image.repository_instance.items():
                     for instance_name, instance in repository_instances.items():
-                        file.write(f'{repository_name}/{instance_name}/{instance.path or ""}\n')
+                        file.write(json.dumps({
+                            'r': repository_name,
+                            'i': instance_name,
+                            'p': instance.path,
+                        }, ensure_ascii=False) + '\n')
             with open(main_file_record_path, 'w', encoding='utf-8') as file:
                 for file_record in image.file_record.values():
                     assert file_record.file_record_id is not None
-                    items = (
-                        str(file_record.file_record_id),
-                        file_record.name,
-                        file_record.suffix,
-                        str(file_record.size),
-                        str(file_record.modified_time),
-                        '-1' if file_record.directory_file_record_id is None \
-                            else str(file_record.directory_file_record_id),
-                        file_record.md5
-                    )
-                    file.write('/'.join(items) + '\n')
+                    file.write(json.dumps({
+                        'id': file_record.file_record_id,
+                        'n': file_record.name,
+                        's': file_record.suffix,
+                        'z': file_record.size,
+                        't': file_record.modified_time,
+                        'd': file_record.directory_file_record_id,
+                        'm': file_record.md5,
+                    }, ensure_ascii=False) + '\n')
 
         except Exception as e:
             for each in main_files:
