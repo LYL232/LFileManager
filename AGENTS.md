@@ -4,74 +4,61 @@
 
 ## 项目目标
 
-这是一个 Python 文件记录工具：管理多个物理介质上的备份，查询重复文件并用 MD5 确认，重复时可通过命令行删除以尽量保持一致。原来用 MySQL，现改为纯文本存储（当前后端为 `database/brute.py` 的 `BruteDatabase`）。
+这是一个 Python 文件记录工具：管理多个物理介质上的备份，查询重复文件并用 MD5 确认，重复时可通过命令行删除以尽量保持一致。原来用 MySQL，现已改为纯文本存储，当前后端是 `database/brute.py` 的 `BruteDatabase`。
 
 ## 设计约定（必须遵守）
 
 1. 个人使用，规模最多上百万条记录，数据可完全放内存。
 2. 磁盘上用树结构存储：目录和文件都记成 `FileRecord`，目录通过 `children_id` 挂子记录；**不存完整路径**，加载后在内存中展开成路径。
 3. `FileRecord` 只做纯数据记录：`file_record_id`、`directory_file_record_id`、`children_id`、`name`、`suffix`、`size`、`modified_time`、`md5`。路径信息放在 `BruteDatabaseImage.file_record_path`（id -> 仓库内相对路径），不放在 Record 上。
-4. 命令只修改内存镜像，不直接动物理文件；需要改动物理文件时走独立的“同步”命令，执行前先输出完整变更清单（新增/删除/修改/冲突），用户逐行确认后才执行。
+4. 命令只修改内存镜像，不直接动物理文件；需要改动物理文件时走独立的“同步”命令（`sync`/`manage`），执行前先输出完整变更清单（新增/删除/修改/冲突），用户逐行确认后才执行。
 5. 保持纯文本存储，不引入服务型数据库；删除操作保守，逐条询问。
-6. 改动规范：小步提交，每步代码量尽量 200 行以内；只做必要逻辑修改，不做等价改写；代码格式和风格优化放到后期；改完做最小验证。
+6. 改动规范：小步提交，每步代码量尽量 200 行以内；只做必要逻辑修改，不做等价改写；代码格式和风格优化放到后期；改完跑测试。
 
-## 已完成（截至本归档）
+## 当前存储与实现要点
 
-### 步骤 1：修复 `database/brute.py` 的数据往返硬 bug
+- 落盘为 `main/` 下四个 JSONL 文件：`repositories.jsonl`、`repository_root.jsonl`、`repository_instance.jsonl`、`file_record.jsonl`，每行一条 JSON。
+- JSONL 字段用短键：仓库 `n`(name)/`d`(desc)；仓库根 `n`/`r`(root_file_id)；实例 `r`(repo)/`i`(instance)/`p`(path)；文件 `id`/`n`(name)/`s`(suffix)/`z`(size)/`t`(modified_time)/`d`(directory_file_record_id)/`m`(md5)。
+- 读取端兼容旧的完整长键（如 `name`/`desc`/`file_record_id`），下次保存会重写为短键。
+- `modified_time` 直接用 `os.path.getmtime` 的 float，不经过 `strftime`/`mktime` 往返；仅展示时在 `FileRecord.modified_date` 里格式化。
+- `save_current_image_to_database` 原子写：先写 `temp_backup` 暂存目录，再把当前 `main` 复制为 `backup`（上一代快照），最后用 `os.replace` 逐个替换 `main`；失败用 `backup` 回滚。`_write_image_to_directory` 在 `BruteDatabaseImage` 上，`_get_data_base_file_paths` 是模块级函数。
+- 所有校验用显式 `raise`，不用 `assert + SelfRaisingError`，`python -O` 下依然生效。
+- 交互输入统一去空白和 BOM 后再匹配（`scripts/base.py::_normalize_input`）。
+- 仓库描述只要求非空字符串，允许空格；仓库名仍用 `name_single_character_check`。
+- 数据库配置：项目根目录 `database_config.json`（被 gitignore），缺失时回退到 `{'database': 'brute', 'data_base_root_path': '%.lfm_default_database'}`。
 
-- 修复 `BruteDatabaseImage.copy` 遍历实例字典时漏用 `.items()`。
-- `_load_image_from_file`：从父指针重建 `children_id`，并完整返回 `repository_instance`、`file_record`、`next_file_record_id`。
-- 保存实例时字段顺序改为 `仓库名/实例名/路径`，与读取一致；路径为 `None` 时写空字符串。
-- `new_repository_instance` 改用 `_find_repository_instances`，修复首个实例报“仓库不存在”。
-- `delete_file_records` 真正删除节点并同步父节点的 `children_id`。
-- `delete_repository` 检查根节点是否有子记录、是否有实例后再删除。
-- `_find_file_in_directory`、`_query_directory_file_record_ids_by_size_and_md5` 遍历 `children_id.values()` 而非 key。
-- 修复 `%.lfm_default_database` 路径解析，用 `dirname(__file__)` 相对项目根目录。
+## 已完成（历史迁移 + 本轮收尾）
 
-### 步骤 2：本地扫描 + 路径放 DatabaseImage
+### 历史迁移
 
-- `base/repository.py`：`instance_file_records()` / `get_directory_file_records()` 返回 `List[Tuple[str, FileRecord]]`，元组第一项是仓库内相对路径（以 `/` 开头），`FileRecord` 保持纯数据。
-- `database/brute.py`：
-  - `BruteDatabaseImage` 增加 `file_record_path: Dict[int, str]`，加载时用 `_build_file_record_paths` 展开，插入/删除时同步维护，不落盘。
-  - `_write_new_file_records(repository_name, file_records)` 接收 `(路径, 记录)`，新增 `_ensure_directory_path` 按路径分量建目录节点。
-  - `file_record_path()` 改为直接读镜像缓存。
-  - `repository_file_records()` 只返回文件（过滤掉有子记录的目录节点）。
-- `database/database.py`：`new_file_records` 接收 `(路径, 记录)`；`query_file_record_path` 改为 `'/' + self.file_record_path(record)`，修复原来 `''.join` 拼串和根目录名混入路径的问题。
-- `scripts/base.py`：新增 `insert_file_records_with_md5`；`file_record_output_lines` 不再重复拼文件名。
-- `scripts/common.py`：`mkins` 首次导入走 `(路径, 记录)`；`_compare_local_records_to_db_records` 的 `local_records` 参数改为字典；`_create_or_update_repository_instance` 返回实例对象。
+- 步骤 1-3：修复 brute 数据往返、本地扫描 + 路径入镜像、对比/同步分支 + 独立 sync 命令。
+- P1 脚本迁移：`qrf`/`size`/`fin`/`fis`/`qde`/`cm` 迁到新模型，`fid` 移除。
+- P1 备份恢复：`dump_db` / `init_db <备份目录>` 复用主库四个文件。
+- 主流程可跑通：`init_db -> mkrepo -> mkins -> sync -> fr/ls/qrf/size/fin/fis/qde/cm/dump_db/init_db`。
 
-### 步骤 3：对比/同步分支 + 独立 sync 命令
+### 本轮收尾
 
-- 修复数据库非空时的对比逻辑：本地新增入库、冲突覆盖（保留父节点 id）、本地删除后删库记录。
-- `mkins` 现在只登记仓库实例；`sync`/`manage` 负责同步，执行前先输出完整变更清单（`+` 新增 / `-` 删除 / `~` 修改 / 匹配数量），用户确认后才逐项执行。
-- 修复 `.lyl232fm/info` 的 key 一致性与调试输出。
+- 存储切 JSONL + 短键。
+- `assert + SelfRaisingError` 改显式 `raise`。
+- 落盘改临时目录 + 原子 rename，修复回退 bug；写盘逻辑归位到 `BruteDatabaseImage`，路径助手提为模块函数。
+- Windows 入口 `lfm.bat` / `lfm.ps1`；readme `repoins` -> `mkins`，补 `sync`/`manage` 与配置说明。
+- 输入确认去 BOM。
+- 清理死代码：删 `database/mysql.py`、`initialize_*`、`FileRecord.__INSTANCE`、`get_file_paths_of_dir`、未用 import。
+- 修复 `query_file_record_split_path` 根目录名泄漏（改为复用 `file_record_path` 缓存）。
+- 默认数据库配置缺失时回退到内置默认。
+- 仓库描述允许空格。
+- `fin`/`fis`/`qrf` 补上自动建库，与其它查询命令一致。
+- 测试套件：`run_tests.py` + `tests/`，32 个用例。
 
-### P1：脚本迁移
+## 待办（剩余）
 
-- `qrf` 查重迁到新模型：缺 MD5 的文件先计算后更新，随后按 size+md5 分组询问保留哪条；目录节点不参与查重。
-- `size`、`fin`、`fis`、`qde`、`cm` 迁到新模型；`fid` 已移除（`dir_path` 属性废弃）。
-
-### P1：备份恢复
-
-- `dump_db` / `init_db <备份目录>` 直接复用主库四个 csv 文件；`Database` 新增 `dump_database` / `restore_database`。
-- 修复 `delete_database` 用 `os.rmdir` 删不掉非空目录、`initialize_database` 重复执行报错。
-
-当前可跑通的主流程：`init_db -> mkrepo -> mkins -> sync -> fr / ls / qrf / size / fin / fis / qde / cm / dump_db / init_db`。
-
-## 待办（下一步按此顺序）
-
-1. **P1 存储**：把主库四个 csv 改成 JSONL（每行一条记录），弃用手写 `,`、`/` 分隔符；修改时间直接用 `getmtime` float 或 `st_mtime_ns`，去掉 `strftime`/`mktime` 往返。
-2. **P2 健壮性**：`assert + SelfRaisingError` 改显式 `raise`（`python -O` 会跳过 assert）；落盘改临时文件 + 原子 rename；命令与文档统一（`lfm.bat`/`lfm.ps1`、readme 中 `repoins` 与代码 `mkins`、补充 sync 说明）；清理死代码；修复小 bug。
-
-## 已知遗留问题（迁移未完成点）
-
-- `database/brute.py`：
-  - `query_file_record_split_path` 仍会把仓库根记录名拼进路径，`scripts/base.py` 的 `_find_single_file_in_repository_instance_paths`（“从其他实例复制文件”路径）依赖它，需要改为跳过根记录或直接复用 `file_record_path` 缓存。
-  - `initialize_repository_instances` 用 `instance.repository`（不存在）且 key 结构错误；`initialize_file_records` 未重建 `children_id`/路径。这两个方法现在已不被脚本调用（恢复走 `_load_image_from_file`），属死代码，后续清理或删除。
-  - `save_current_image_to_database` 仍非原子：首写主库时若 main 不存在会有边界问题，失败回退会移动不存在的目录（P2 处理）。
-- `scripts/database.py`：重写后残留未使用的 import（`FileRecord`、`Repository`、`RepositoryInstance`、`RunTimeError`），可后续清理。
-- 命令入口与文档：`lfm` 是 bash 脚本，Windows 下不可直接执行；readme 中 `repoins` 与代码 `mkins` 不一致，且未说明 `sync`/`manage`。
+1. 删除死代码 `Database.all_repositories` / `BruteDatabase.all_repositories`（无调用者，确认后删）。
+2. 规模验收：用接近百万条记录测一次加载、展开路径、落盘耗时，确认内存方案可接受。
+3. （可选）更强一致性：四个 JSONL 的跨文件原子替换仍有一小窗口；如需“全有或全无”，可改成“世代目录 + 指针文件”。
+4. `ClearDataBaseScript` 默认导出目录已存在时会循环询问，可加更明确的退出/覆盖选项。
 
 ## 验证方式
 
-每次改动后至少做：`python -c "import ast,glob; [ast.parse(...)]"` 确认语法；再用临时目录跑一遍受影响命令的最小闭环；测试产物（`.lfm_default_database`、`tmp_smoke_src` 等）用完清理。
+- 每次改动后必须 `python run_tests.py` 全绿（当前 32 用例）。
+- 语法检查：`python -c "import ast,glob; [ast.parse(open(f, encoding='utf-8').read()) for f in glob.glob('**/*.py', recursive=True)]"`。
+- 测试产物（`.lfm_default_database`、临时目录）用完清理。
