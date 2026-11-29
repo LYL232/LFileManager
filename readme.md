@@ -38,6 +38,21 @@
 
 Windows 下可以直接使用项目根目录里的 `lfm.bat`（cmd）或 `lfm.ps1`（PowerShell），用法与下面的 `lfm` 命令一致。
 
+#### 数据库配置（可选）
+
+默认情况下，程序把数据存在项目根目录下的 `.lfm_default_database` 目录。如需改位置，可以在项目根目录放一个 `database_config.json`，内容形如：
+
+```json
+{
+  "database": "brute",
+  "data_base_root_path": "%.lfm_default_database"
+}
+```
+
+其中 `data_base_root_path` 以 `%` 开头表示相对项目根目录，也可以填绝对路径。该文件被 `.gitignore` 忽略，不会提交到仓库。
+
+运行时也可以用 `--database_config <配置文件>` 指定其他配置文件，例如 `lfm --database_config my_config.json ls`。如果没有任何配置文件，程序会自动回退到默认位置 `.lfm_default_database`。
+
 # 用户手册
 
 ## 概念

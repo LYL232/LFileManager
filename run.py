@@ -3,7 +3,20 @@ import sys
 import io
 from scripts import SCRIPTS
 from error import ArgumentError, OperationError
-from os.path import abspath, join
+from os.path import abspath, exists, join
+
+
+DEFAULT_DATABASE_CONFIG = {'database': 'brute', 'data_base_root_path': '%.lfm_default_database'}
+
+
+def resolve_database_config(database_config):
+    """解析数据库配置：显式传入直接用，否则优先读项目内的 database_config.json，缺失则回退内置默认值。"""
+    if database_config is not None:
+        return database_config
+    default_path = abspath(join(__file__, '..', 'database_config.json'))
+    if exists(default_path):
+        return default_path
+    return dict(DEFAULT_DATABASE_CONFIG)
 
 
 def get_args():
@@ -22,8 +35,7 @@ def main():
 
     try:
         database_config, script_args = args.database_config, args.script_args or []
-        if database_config is None:
-            database_config = abspath(join(__file__, '..', 'database_config.json'))
+        database_config = resolve_database_config(database_config)
         with SCRIPTS[args.script](database_config=database_config) as script:
             return script(*script_args)
     except OperationError as e:
