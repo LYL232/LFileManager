@@ -61,6 +61,13 @@ class CliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('已经被创建', result.stderr)
 
+    def test_repository_description_allows_spaces(self):
+        self.assert_ok(run_cli(self.config, ['init_db']))
+        self.assert_ok(run_cli(self.config, ['mkrepo', 'repo1', 'my description with spaces']))
+        result = run_cli(self.config, ['ls'])
+        self.assert_ok(result)
+        self.assertIn('my description with spaces', result.stdout)
+
     def test_validation_still_active_under_optimized_mode(self):
         self.assert_ok(run_cli(self.config, ['init_db']))
         result = run_cli(self.config, ['fr', 'nonexist'], optimized=True)

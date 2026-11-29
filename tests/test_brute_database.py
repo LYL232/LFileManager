@@ -32,6 +32,10 @@ class BruteDatabaseTest(unittest.TestCase):
         self.db.remove_repository_instance('repo1', 'inst1')
         self.assertEqual(self.db.query_repository_instances('repo1'), {})
 
+    def test_repository_description_allows_spaces(self):
+        self.db.new_repository('repo1', 'my description with spaces')
+        self.assertEqual(self.db.find_repository('repo1').desc, 'my description with spaces')
+
     def test_duplicate_repository_raises(self):
         self.db.new_repository('repo1', 'desc-one')
         with self.assertRaises(OperationError):

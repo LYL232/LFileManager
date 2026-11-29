@@ -90,7 +90,7 @@ class Database(metaclass=ABCMeta):
 
     @staticmethod
     def repository_desc_check(desc: str) -> bool:
-        return name_single_character_check(desc)
+        return isinstance(desc, str) and len(desc) > 0
 
     @abstractmethod
     def _new_repository(self, name: str, desc: str) -> bool:
