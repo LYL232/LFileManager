@@ -37,10 +37,14 @@ class FileRecord:
         :param name: 文件名
         :param suffix: 文件后缀
         """
-        assert size >= 0, DataError(f'文件的大小为{size}不能小于0')
-        assert isinstance(modified_time, float), DataError(f'时间必须为浮点数')
-        assert '\\' not in name and '\\' not in suffix or DataError(f'文件名：{name}{suffix}中存在非法字符\\')
-        assert '/' not in name and '/' not in suffix or DataError(f'文件名：{name}{suffix}中存在非法字符/')
+        if size < 0:
+            raise DataError(f'文件的大小为{size}不能小于0')
+        if not isinstance(modified_time, float):
+            raise DataError('时间必须为浮点数')
+        if '\\' in name or '\\' in suffix:
+            raise DataError(f'文件名：{name}{suffix}中存在非法字符\\')
+        if '/' in name or '/' in suffix:
+            raise DataError(f'文件名：{name}{suffix}中存在非法字符/')
 
         self.file_record_id = file_record_id
 
@@ -105,7 +109,8 @@ class FileRecord:
         split_path = path.split('/')
         if split_path[0] == '':
             split_path.pop(0)
-        assert all(each != '.' and each != '..' for each in split_path), f'路径中不允许存在相对路径：{path}'
+        if not all(each != '.' and each != '..' for each in split_path):
+            raise DataError(f'路径中不允许存在相对路径：{path}')
         filename = split_path.pop(-1)
         file_dir_path = '/' if len(split_path) == 0 else '/' + '/'.join(split_path) + '/'
         filename_split = filename.split('.')

@@ -118,11 +118,11 @@ class RepositoryInstance:
         :param file_record_path: 文件记录路径
         :return: md5
         """
-        assert self.path is not None, OperationError(
-            f'仓库{self.repository_name}的{self.instance_name}实例没有注册路径'
-        )
+        if self.path is None:
+            raise OperationError(f'仓库{self.repository_name}的{self.instance_name}实例没有注册路径')
         m = hashlib.md5()
-        assert file_record_path.startswith('/')
+        if not file_record_path.startswith('/'):
+            raise OperationError(f'文件记录路径必须以/开头：{file_record_path}')
         file_record_path = file_record_path[1:]
         with open(join(self.path, *(file_record_path.split('/'))), 'rb') as file:
             while True:

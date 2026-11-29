@@ -78,8 +78,10 @@ class Database(metaclass=ABCMeta):
         :param desc: 描述
         :return: 是否创建成功
         """
-        assert self.repository_name_check(name) or DataError(f'仓库名字：{name}是非法的')
-        assert self.repository_desc_check(desc) or DataError(f'仓库描述：{desc}是非法的')
+        if not self.repository_name_check(name):
+            raise DataError(f'仓库名字：{name}是非法的')
+        if not self.repository_desc_check(desc):
+            raise DataError(f'仓库描述：{desc}是非法的')
         return self._new_repository(name, desc)
 
     @staticmethod
@@ -206,9 +208,8 @@ class Database(metaclass=ABCMeta):
         :return: 插入的记录数
         """
         for _, record in file_records:
-            assert record.file_record_id is None or DataError(
-                f'将要创建的文件记录：{record}\n不能有指定的文件id'
-            )
+            if record.file_record_id is not None:
+                raise DataError(f'将要创建的文件记录：{record}\n不能有指定的文件id')
         return self._write_new_file_records(repository_name, file_records)
 
     @abstractmethod

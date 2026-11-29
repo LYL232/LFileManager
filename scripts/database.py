@@ -59,6 +59,7 @@ class ClearDataBaseScript(DataBaseScript):
 class DumpDatabaseScript(DataBaseScript):
     def __call__(self, out_dir: str, *args):
         self.check_empty_args(*args)
-        assert not exists(out_dir), OperationError(f'输出目录{out_dir}必须为空。')
+        if exists(out_dir):
+            raise OperationError(f'输出目录{out_dir}必须为空。')
         self.db.dump_database(out_dir)
         print(f'数据已写入{out_dir}')

@@ -33,8 +33,8 @@ class BaseScript(metaclass=ABCMeta):
         :param kwargs: 名字参数
         :return: 是否为空
         """
-        assert len(args) == 0 and len(kwargs) == 0, ArgumentError(
-            f'{cls.__name__}收到了额外的运行参数：{args}, {kwargs}')
+        if len(args) != 0 or len(kwargs) != 0:
+            raise ArgumentError(f'{cls.__name__}收到了额外的运行参数：{args}, {kwargs}')
         return True
 
     def __enter__(self):
@@ -114,7 +114,8 @@ class BaseScript(metaclass=ABCMeta):
                 # 使用反斜杠，因为不会出现在数据库里，而逗号会
                 file.write('\\'.join(headers) + '\n')
             for each in data:
-                assert len(each) == len(headers)
+                if len(each) != len(headers):
+                    raise CodingError(f'写入csv时列数不一致：{len(each)} != {len(headers)}')
                 # 使用反斜杠，因为不会出现在数据库里，而逗号会
                 file.write('\\'.join([str(item) for item in each]) + '\n')
 
@@ -136,7 +137,7 @@ class BaseScript(metaclass=ABCMeta):
                     'instance_name': instance_name
                 }, file, ensure_ascii=False, indent=2)
         except Exception as e:
-            RunTimeError(f'创建本程序管理目录：{fm_dir}出错，具体异常为：\n{e}')
+            raise RunTimeError(f'创建本程序管理目录：{fm_dir}出错，具体异常为：\n{e}')
 
     @classmethod
     def remove_single_file(cls, path: str) -> bool:
@@ -191,7 +192,8 @@ class BaseScript(metaclass=ABCMeta):
             if isdir(file):
                 if cls.remove_empty_dir(file):
                     if cls.input_query(f'将删除{file}，是否继续？'):
-                        assert len(os.listdir(file)) == 0, CodingError('要删除的必须是空目录')
+                        if len(os.listdir(file)) != 0:
+                            raise CodingError('要删除的必须是空目录')
                         os.rmdir(file)
                     else:
                         res = False
@@ -210,7 +212,8 @@ class BaseScript(metaclass=ABCMeta):
         :return: None
         """
         cmds = cmd.split(' ')
-        assert len(cmds) <= 2, OperationError(f'ls命令只能接受一个参数，但是却收到了多个参数：{cmds[1:]}')
+        if len(cmds) > 2:
+            raise OperationError(f'ls命令只能接受一个参数，但是却收到了多个参数：{cmds[1:]}')
         cls.write_or_output_lines_to_file(outputs, cmds[1] if len(cmds) == 2 else None)
 
     @staticmethod
@@ -225,14 +228,15 @@ class BaseScript(metaclass=ABCMeta):
             for each in lines:
                 print(each)
             return
-        assert not exists(path), OperationError(f'ls 将要输出的文件：{path}已经存在')
+        if exists(path):
+            raise OperationError(f'ls 将要输出的文件：{path}已经存在')
         try:
             with open(path, 'w', encoding='utf8') as file:
                 for each in lines:
                     file.write(f'{each}\n')
             print(f'已写入{path}')
         except Exception as e:
-            OperationError(f'无法写入文件：{path}，原因是：{e}')
+            raise OperationError(f'无法写入文件：{path}，原因是：{e}')
 
     @staticmethod
     def _find_maintain_directory(path: str) -> Union[str, None]:
@@ -261,7 +265,8 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
         if isinstance(database_config, str):
             with open(database_config, 'r', encoding='utf8') as file:
                 database_config = json.load(file)
-        assert isinstance(database_config, dict)
+        if not isinstance(database_config, dict):
+            raise CodingError('database_config 配置必须是字典')
         self.database_config = database_config
         self._db = database
 
@@ -275,9 +280,10 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
 
     @property
     def db(self) -> Database:
-        assert self._db is not None, CodingError(
-            f'请使用 with as 语法使用类{self.__class__.__name__}或者在构造时传入Database对象'
-        )
+        if self._db is None:
+            raise CodingError(
+                f'请使用 with as 语法使用类{self.__class__.__name__}或者在构造时传入Database对象'
+            )
         return self._db
 
     def __enter__(self):
@@ -335,7 +341,8 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
         """
         exact_response_actions = exact_response_actions or {}
         cmd_response_actions = cmd_response_actions or {}
-        assert len(exact_response_actions) + len(cmd_response_actions) > 0, CodingError('请至少给一个回应动作')
+        if len(exact_response_actions) + len(cmd_response_actions) == 0:
+            raise CodingError('请至少给一个回应动作')
         skip_action = ('无视该询问', cls._query_action_skip)
         exact_response_actions.update(s=skip_action, skip=skip_action)
 
@@ -400,11 +407,12 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
         to_delete = []
         not_save_to_delete = []
         for record in records:
-            assert record.md5 != FileRecord.EMPTY_MD5 and record.file_record_id is not None, \
-                CodingError('检查文件记录是否可以安全删除时需要保证该文件记录的md5值和文件id是有效的')
+            if record.md5 == FileRecord.EMPTY_MD5 or record.file_record_id is None:
+                raise CodingError('检查文件记录是否可以安全删除时需要保证该文件记录的md5值和文件id是有效的')
             same_ids = set(self.db.query_file_record_ids_by_size_and_md5(size=record.size, md5=record.md5))
             file_id = record.file_record_id
-            assert file_id in same_ids, RunTimeError(f'文件记录与数据库不一致：{record}对应的数据库文件记录不存在')
+            if file_id not in same_ids:
+                raise RunTimeError(f'文件记录与数据库不一致：{record}对应的数据库文件记录不存在')
             for each in to_delete:
                 if each.file_record_id in same_ids:
                     same_ids.remove(each.file_record_id)

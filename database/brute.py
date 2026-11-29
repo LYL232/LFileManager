@@ -5,7 +5,7 @@ import json
 from time import time
 
 from .database import Database, Transaction
-from error import OperationError, DataError, RunTimeError
+from error import OperationError, DataError, RunTimeError, CodingError
 import os
 from os.path import exists, join, abspath, dirname
 
@@ -218,8 +218,8 @@ class BruteDatabase(Database):
                 if exists(self.temp_backup_database_path):
                     shutil.move(self.backup_database_path, self.temp_backup_database_path)
             except Exception as internal_e:
-                RunTimeError(f'无法备份主数据库并且无法回退已经执行的备份操作，异常：{internal_e}，复制主数据库时异常：{e}')
-            RunTimeError(f'无法备份主数据库，异常：{e}')
+                raise RunTimeError(f'无法备份主数据库并且无法回退已经执行的备份操作，异常：{internal_e}，复制主数据库时异常：{e}')
+            raise RunTimeError(f'无法备份主数据库，异常：{e}')
 
         image = self._current_image
 
@@ -247,7 +247,8 @@ class BruteDatabase(Database):
                         }, ensure_ascii=False) + '\n')
             with open(main_file_record_path, 'w', encoding='utf-8') as file:
                 for file_record in image.file_record.values():
-                    assert file_record.file_record_id is not None
+                    if file_record.file_record_id is None:
+                        raise CodingError('保存文件记录时文件记录id不能为None')
                     file.write(json.dumps({
                         'id': file_record.file_record_id,
                         'n': file_record.name,
@@ -262,7 +263,8 @@ class BruteDatabase(Database):
             for each in main_files:
                 if exists(each):
                     os.remove(each)
-            assert exists(self.backup_database_path) or RunTimeError(f'写入主数据库时发生异常：{e}，但找不到备份数据库')
+            if not exists(self.backup_database_path):
+                raise RunTimeError(f'写入主数据库时发生异常：{e}，但找不到备份数据库')
             shutil.move(self.backup_database_path, self.main_database_path)
             if exists(self.temp_backup_database_path):
                 shutil.move(self.temp_backup_database_path, self.backup_database_path)
@@ -345,7 +347,8 @@ class BruteDatabase(Database):
 
     def find_repository(self, name: str) -> Repository:
         res = self._current_image.repository.get(name, None)
-        assert res is not None, OperationError(f'名字为{name}的仓库不存在')
+        if res is None:
+            raise OperationError(f'名字为{name}的仓库不存在')
         return res
 
     def query_repository_instances(self, repository_name: str) -> Dict[str, RepositoryInstance]:
@@ -356,12 +359,15 @@ class BruteDatabase(Database):
 
     def delete_repository(self, name: str):
         image = self._current_image
-        assert name in image.repository.keys() or DataError(f'并未找到名字为{name}的仓库')
+        if name not in image.repository.keys():
+            raise DataError(f'并未找到名字为{name}的仓库')
         root_id = image.repository_root.get(name)
         if root_id is not None:
             root = image.file_record.get(root_id)
-            assert root is None or not root.children_id or DataError(f'仍存在{name}仓库的文件记录，无法删除')
-        assert not image.repository_instance.get(name) or DataError(f'仍存在{name}仓库的实例记录，无法删除')
+            if root is not None and root.children_id:
+                raise DataError(f'仍存在{name}仓库的文件记录，无法删除')
+        if image.repository_instance.get(name):
+            raise DataError(f'仍存在{name}仓库的实例记录，无法删除')
         image.repository.pop(name)
         image.repository_root.pop(name, None)
         image.repository_instance.pop(name, None)
@@ -383,8 +389,8 @@ class BruteDatabase(Database):
             path: str
     ) -> bool:
         repository_instances = self._find_repository_instances(repository_name)
-        assert instance_name not in repository_instances.keys() or \
-               OperationError(f'{repository_name}中已经存在{instance_name}实例')
+        if instance_name in repository_instances.keys():
+            raise OperationError(f'{repository_name}中已经存在{instance_name}实例')
         repository_instances[instance_name] = RepositoryInstance(repository_name, instance_name, path)
         return True
 
@@ -397,52 +403,52 @@ class BruteDatabase(Database):
 
     def update_repository_instance(self, repository_name: str, instance_name: str, path: str) -> bool:
         repository_instances = self._find_repository_instances(repository_name)
-        assert instance_name in repository_instances.keys(), (
-            OperationError(f'仓库：{repository_name}不存在名为{instance_name}的实例'))
+        if instance_name not in repository_instances.keys():
+            raise OperationError(f'仓库：{repository_name}不存在名为{instance_name}的实例')
         repository_instances[instance_name] = RepositoryInstance(repository_name, instance_name, path)
         return True
 
     def reset_repository_instance_path(self, repository_name: str, instance_name: str) -> bool:
         repository_instances = self._find_repository_instances(repository_name)
         instance = repository_instances.get(instance_name, None)
-        assert instance is not None, OperationError(f'仓库：{repository_name}不存在名为{instance_name}的实例')
+        if instance is None:
+            raise OperationError(f'仓库：{repository_name}不存在名为{instance_name}的实例')
         instance.path = None
         return True
 
     def remove_repository_instance(self, repository_name: str, instance_name: str) -> bool:
         repository_instances = self._find_repository_instances(repository_name)
         found_instance = repository_instances.get(instance_name, None)
-        assert found_instance is not None, \
-            DataError(f'未找到{repository_name}仓库的{instance_name}实例')
+        if found_instance is None:
+            raise DataError(f'未找到{repository_name}仓库的{instance_name}实例')
         repository_instances.pop(instance_name)
         return True
 
     def find_repository_instance(self, repository_name: str, instance_name: str) -> RepositoryInstance:
         repository_instances = self._find_repository_instances(repository_name)
         found_instance = repository_instances.get(instance_name, None)
-        assert found_instance is not None, DataError(f'未找到{repository_name}仓库的{instance_name}实例')
+        if found_instance is None:
+            raise DataError(f'未找到{repository_name}仓库的{instance_name}实例')
         return found_instance
 
     def _write_new_file_records(self, repository_name: str, file_records: List[Tuple[str, FileRecord]]) -> int:
         for path, record in file_records:
-            assert record.file_record_id is None or DataError(
-                f'将要创建的文件记录：{record}\n不能有指定的文件id'
-            )
+            if record.file_record_id is not None:
+                raise DataError(f'将要创建的文件记录：{record}\n不能有指定的文件id')
             components = path.strip('/').split('/')
             record.directory_file_record_id = self._ensure_directory_path(
                 repository_name, components[:-1]
             )
-            assert record.directory_file_record_id in self._current_image.file_record.keys() or \
-                   DataError(f'找不到{record}的父目录')
+            if record.directory_file_record_id not in self._current_image.file_record.keys():
+                raise DataError(f'找不到{record}的父目录')
             self._new_file_record(record)
         return len(file_records)
 
     def _ensure_directory_path(self, repository_name: str, components: List[str]) -> int:
         """按路径分量创建缺失的目录记录，返回最终父目录记录 id。"""
         image = self._current_image
-        assert repository_name in image.repository_root.keys() or DataError(
-            f'名字为{repository_name}的仓库不存在'
-        )
+        if repository_name not in image.repository_root.keys():
+            raise DataError(f'名字为{repository_name}的仓库不存在')
         current_id = image.repository_root[repository_name]
         for component in components:
             current = image.file_record[current_id]
@@ -479,20 +485,22 @@ class BruteDatabase(Database):
     def update_file_records(self, file_records: List[FileRecord]) -> int:
         image = self._current_image
         for each in file_records:
-            assert each.file_record_id is not None and each.file_record_id in image.file_record.keys(), \
-                DataError(f'找不到{each}的文件记录')
+            if each.file_record_id is None or each.file_record_id not in image.file_record.keys():
+                raise DataError(f'找不到{each}的文件记录')
             image.file_record[each.file_record_id] = each
         return len(file_records)
 
     def _find_file_record(self, file_record_id: int) -> FileRecord:
         res = self._current_image.file_record.get(file_record_id, None)
-        assert res is not None, OperationError(f'找不到id为{file_record_id}的文件记录')
+        if res is None:
+            raise OperationError(f'找不到id为{file_record_id}的文件记录')
         return res
 
     def repository_file_records(self, repository_name: str) -> List[FileRecord]:
         root_file_record = self._find_file_record(self._current_image.repository_root[repository_name])
         res = self._find_directory_file_records(root_file_record)
-        assert res[0].file_record_id == root_file_record.file_record_id
+        if res[0].file_record_id != root_file_record.file_record_id:
+            raise RunTimeError('遍历仓库文件记录时结果不一致')
         res.pop(0)
         return [each for each in res if not each.children_id]
 
@@ -507,9 +515,10 @@ class BruteDatabase(Database):
     def delete_file_records(self, file_records: List[FileRecord]) -> int:
         image = self._current_image
         for each in file_records:
-            assert each.file_record_id is not None and each.file_record_id in image.file_record.keys() or \
-                   DataError(f'找不到{each}的文件记录')
-            assert not each.children_id or DataError(f'不能删除仍包含子记录的目录：{each}')
+            if each.file_record_id is None or each.file_record_id not in image.file_record.keys():
+                raise DataError(f'找不到{each}的文件记录')
+            if each.children_id:
+                raise DataError(f'不能删除仍包含子记录的目录：{each}')
         for each in file_records:
             record = image.file_record.pop(each.file_record_id)
             image.file_record_path.pop(record.file_record_id, None)
@@ -548,27 +557,24 @@ class BruteDatabase(Database):
 
     def initialize_repositories(self, repositories: List[Repository]) -> int:
         image = self._current_image
-        assert len(image.repository) == 0 or DataError(
-            f'初始化仓库数据时，仓库数据不为空，目前数据为：{image.repository}'
-        )
+        if len(image.repository) != 0:
+            raise DataError(f'初始化仓库数据时，仓库数据不为空，目前数据为：{image.repository}')
         for repository in repositories:
             image.repository[repository.name] = repository.copy
         return len(repositories)
 
     def initialize_repository_instances(self, instances: List[RepositoryInstance]) -> int:
         image = self._current_image
-        assert len(image.repository_instance) == 0 or DataError(
-            f'初始化仓库实例数据时，仓库实例数据不为空，目前数据为：{image.repository_instance}'
-        )
+        if len(image.repository_instance) != 0:
+            raise DataError(f'初始化仓库实例数据时，仓库实例数据不为空，目前数据为：{image.repository_instance}')
         for instance in instances:
             image.repository_instance[(instance.repository.name, instance.instance_name)] = instance.copy
         return len(instances)
 
     def initialize_file_records(self, records: List[FileRecord]) -> int:
         image = self._current_image
-        assert len(image.file_record) == 0 or DataError(
-            f'初始化仓库实例数据时，仓库实例数据不为空，目前数据为：{image.repository_instance}'
-        )
+        if len(image.file_record) != 0:
+            raise DataError(f'初始化文件记录数据时，文件记录数据不为空，目前数据为：{image.file_record}')
         for record in records:
             image.file_record[record.file_record_id] = record.copy
         return len(records)
@@ -599,9 +605,10 @@ class BruteDatabase(Database):
         image = self._current_image
         root_file_id = image.repository_root[repository_name]
         root_file = image.file_record[root_file_id]
-        assert hasattr(root_file, record_property) or OperationError(f'文件记录没有{record_property}的属性')
-        assert isinstance(getattr(root_file, record_property), str) or \
-               OperationError(f'文件记录的{record_property}属性不是字符串')
+        if not hasattr(root_file, record_property):
+            raise OperationError(f'文件记录没有{record_property}的属性')
+        if not isinstance(getattr(root_file, record_property), str):
+            raise OperationError(f'文件记录的{record_property}属性不是字符串')
         return self._find_file_in_directory(record_property, keyword, root_file)
 
     def _find_file_in_directory(self, record_property: str, keyword: str, record: FileRecord):

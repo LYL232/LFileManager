@@ -17,12 +17,13 @@ from base import FileRecord, RepositoryInstance
 
 class MakeDirectoryScript(SingleTransactionScript):
     def before_transaction(self, *args):
-        assert len(args) == 2, OperationError('创建文件仓库需要两个参数：名字，描述')
+        if len(args) != 2:
+            raise OperationError('创建文件仓库需要两个参数：名字，描述')
         name, desc = args
-        assert isinstance(name,str) and isinstance(desc, str), OperationError(
-            f'名字和描述必须为字符串，但是名字为：{name}，描述为：{desc}'
-        )
-        assert 0 < len(name) <= 255 and 0 < len(desc) <= 255, OperationError('名字和描述不能为空，且长度不能超过255')
+        if not (isinstance(name, str) and isinstance(desc, str)):
+            raise OperationError(f'名字和描述必须为字符串，但是名字为：{name}，描述为：{desc}')
+        if not (0 < len(name) <= 255 and 0 < len(desc) <= 255):
+            raise OperationError('名字和描述不能为空，且长度不能超过255')
 
     def transaction_action(self, name: str, desc: str) -> int:
         """
@@ -31,15 +32,18 @@ class MakeDirectoryScript(SingleTransactionScript):
         :param desc: 仓库描述
         :return: 0表示正常
         """
-        assert not self.db.is_repository_exists(name) or OperationError(f'仓库名字：{name}已经被创建')
-        assert self.db.new_repository(name, desc) or RunTimeError(f'创建仓库: {name}失败')
+        if self.db.is_repository_exists(name):
+            raise OperationError(f'仓库名字：{name}已经被创建')
+        if not self.db.new_repository(name, desc):
+            raise RunTimeError(f'创建仓库: {name}失败')
         return 0
 
 
 class RemoveRepositoryScript(SingleTransactionScript):
     def before_transaction(self, name: str, *args):
         self.check_empty_args(*args)
-        assert 0 < len(name) <= 255, OperationError('名字不能为空，且长度不能超过255')
+        if not (0 < len(name) <= 255):
+            raise OperationError('名字不能为空，且长度不能超过255')
 
     def transaction_action(self, name: str) -> int:
         """
@@ -47,7 +51,8 @@ class RemoveRepositoryScript(SingleTransactionScript):
         :param name: 目录名字
         :return: 0表示正常
         """
-        assert self.db.delete_repository(name), OperationError(f'目录名字：{name}不存在或者不为空，无法删除')
+        if not self.db.delete_repository(name):
+            raise OperationError(f'目录名字：{name}不存在或者不为空，无法删除')
         return 0
 
 
@@ -91,12 +96,15 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
         :return: 0表示正常
         """
         self.check_empty_args(*args)
-        assert instance_name is None or name_single_character_check(instance_name) or DataError('实例名字存在违法字符')
+        if instance_name is not None and not name_single_character_check(instance_name):
+            raise DataError('实例名字存在违法字符')
 
         self.init_db_if_needed()
         path = abspath(path)
-        assert instance_name is None or 0 < len(instance_name) <= 255 or OperationError('实例名字允许的最大长度为255')
-        assert isdir(path), OperationError(f'{path}不是一个目录')
+        if instance_name is not None and not (0 < len(instance_name) <= 255):
+            raise OperationError('实例名字允许的最大长度为255')
+        if not isdir(path):
+            raise OperationError(f'{path}不是一个目录')
 
         repository_instance = self._get_repository_instance_from_path(path, repository_name, instance_name)
         print(
@@ -120,9 +128,10 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
                         repository_instance, repository_instance.repository_name, local_path_records
                     )
                 )
-                assert created_records == len(local_path_records), RunTimeError(
-                    f'在往数据库写入数据后，理应写入{len(local_path_records)}行记录，但只写入了{created_records}行'
-                )
+                if created_records != len(local_path_records):
+                    raise RunTimeError(
+                        f'在往数据库写入数据后，理应写入{len(local_path_records)}行记录，但只写入了{created_records}行'
+                    )
             else:
                 created_records = self.transaction(
                     self.db.new_file_records,
@@ -188,15 +197,15 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
             if not allow_create:
                 raise OperationError(f'目标路径{path}不是受管理目录，请先使用mkins登记仓库实例')
             # fm_dir不存在
-            assert repository_name is not None, OperationError(
-                f'仓库名字缺失，而且目标路径{path}不存在.lyl232fm文件夹，无法操作')
-            assert instance_name is not None, OperationError(
-                f'仓库实例名字缺失，而且目标路径{path}不存在.lyl232fm文件夹，无法操作')
+            if repository_name is None:
+                raise OperationError(f'仓库名字缺失，而且目标路径{path}不存在.lyl232fm文件夹，无法操作')
+            if instance_name is None:
+                raise OperationError(f'仓库实例名字缺失，而且目标路径{path}不存在.lyl232fm文件夹，无法操作')
 
-            assert self.db.is_repository_exists(repository_name), OperationError(
-                f'仓库名字{repository_name}并未被创建，无法关联，请使用mkrepo脚本创建该仓库')
-            assert not self.db.is_repository_instance_exists(repository_name, instance_name), \
-                OperationError(f'仓库实例：{instance_name}已经存在，无法操作')
+            if not self.db.is_repository_exists(repository_name):
+                raise OperationError(f'仓库名字{repository_name}并未被创建，无法关联，请使用mkrepo脚本创建该仓库')
+            if self.db.is_repository_instance_exists(repository_name, instance_name):
+                raise OperationError(f'仓库实例：{instance_name}已经存在，无法操作')
             self._write_repository_instance_info(path, repository_name, instance_name)
             repository_instance = self.transaction(
                 self._create_or_update_repository_instance,
@@ -297,8 +306,8 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
                     repository_instance.repository_name,
                     file_records=path_record_pairs
                 )
-            assert created == len(path_record_pairs), \
-                RunTimeError(f'理应插入{len(path_record_pairs)}条数据库文件记录，但只插入了{created}条')
+            if created != len(path_record_pairs):
+                raise RunTimeError(f'理应插入{len(path_record_pairs)}条数据库文件记录，但只插入了{created}条')
             print(f'插入了{created}条文件记录')
             return True
 
@@ -386,7 +395,8 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
                     repository_instance.repository_name,
                     file_records=[(path, record)]
                 )
-            assert created == 1, RunTimeError(f'理应插入1条数据库文件记录，但插入了{created}条')
+            if created != 1:
+                raise RunTimeError(f'理应插入1条数据库文件记录，但插入了{created}条')
             print(f'插入了{created}条文件记录')
             return True
 
@@ -430,8 +440,8 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
         def action_a():
             sorted_paths = sorted(list(unique_paths))
             records = [db_records[path] for path in sorted_paths]
-            assert all(each.file_record_id is not None for each in records), CodingError(
-                '数据库中的文件记录中的文件id不应该为None')
+            if not all(each.file_record_id is not None for each in records):
+                raise CodingError('数据库中的文件记录中的文件id不应该为None')
             no_md5_records, md5_records = [], []
             for each in records:
                 if each.md5 == FileRecord.EMPTY_MD5:
@@ -497,7 +507,8 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
         abort = False
 
         def action_a():
-            assert record.file_record_id is not None, CodingError('数据库中的文件记录中的文件id不应该为None')
+            if record.file_record_id is None:
+                raise CodingError('数据库中的文件记录中的文件id不应该为None')
             if record.md5 == FileRecord.EMPTY_MD5:
                 if self.input_query('将删除文件记录在数据库中的记录，是否继续？'):
                     self._query_safely_delete_file_records([record])
@@ -603,9 +614,9 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
                 for local_real_path, real_path in tqdm(
                         found_file_paths.items(), total=total, desc='复制文件', disable=total < 3
                 ):
-                    assert not exists(local_real_path), \
-                        CodingError(f'复制文件的目标路径不应该存在文件：{local_real_path}，'
-                                    f'请检查是否是由于Windows默认路径不区分大小写造成的')
+                    if exists(local_real_path):
+                        raise CodingError(f'复制文件的目标路径不应该存在文件：{local_real_path}，'
+                                          f'请检查是否是由于Windows默认路径不区分大小写造成的')
                     os.makedirs(os.path.dirname(local_real_path), exist_ok=True)
                     shutil.copy2(real_path, local_real_path)
         if len(not_found_paths) > 0:
@@ -883,17 +894,18 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
     def _create_or_update_repository_instance(self, repository_name: str, instance_name: str, path: str):
         try:
             if self.db.is_repository_instance_exists(repository_name, instance_name):
-                assert self.db.update_repository_instance(repository_name, instance_name, path) or \
-                   RunTimeError(f'更新仓库实例：{repository_name}/{instance_name}/{path} 失败！')
+                if not self.db.update_repository_instance(repository_name, instance_name, path):
+                    raise RunTimeError(f'更新仓库实例：{repository_name}/{instance_name}/{path} 失败！')
             else:
-                assert self.db.new_repository_instance(repository_name, instance_name, path), \
-                    RunTimeError(f'创建仓库实例：{repository_name}/{instance_name}/{path} 失败！')
+                if not self.db.new_repository_instance(repository_name, instance_name, path):
+                    raise RunTimeError(f'创建仓库实例：{repository_name}/{instance_name}/{path} 失败！')
         except DataError:
-            assert self.db.new_repository_instance(
-                repository_name=repository_name,
-                instance_name=instance_name,
-                path=path
-            ), RunTimeError(f'创建仓库实例：{repository_name}/{instance_name}/{path} 失败！')
+            if not self.db.new_repository_instance(
+                    repository_name=repository_name,
+                    instance_name=instance_name,
+                    path=path
+            ):
+                raise RunTimeError(f'创建仓库实例：{repository_name}/{instance_name}/{path} 失败！')
         return self.db.find_repository_instance(repository_name, instance_name)
 
 
@@ -908,7 +920,8 @@ class SyncRepositoryInstanceScript(MakeRepositoryInstanceScript):
         self.check_empty_args(*args)
         self.init_db_if_needed()
         path = abspath(path)
-        assert isdir(path), OperationError(f'{path}不是一个目录')
+        if not isdir(path):
+            raise OperationError(f'{path}不是一个目录')
         repository_instance = self._get_repository_instance_from_path(
             path, repository_name, instance_name, allow_create=False
         )
@@ -918,7 +931,8 @@ class SyncRepositoryInstanceScript(MakeRepositoryInstanceScript):
 class CancelManagementScript(SingleTransactionScript):
     def before_transaction(self, tag: str, *args):
         self.check_empty_args(*args)
-        assert len(tag), OperationError('标识不能为空')
+        if not len(tag):
+            raise OperationError('标识不能为空')
 
     def transaction_action(self, tag: str) -> int:
         """
@@ -931,8 +945,8 @@ class CancelManagementScript(SingleTransactionScript):
             if tag not in instances:
                 continue
             instance = instances[tag]
-            assert self.db.remove_repository_instance(repository.name, tag), \
-                OperationError(f'删除实例：{tag}失败')
+            if not self.db.remove_repository_instance(repository.name, tag):
+                raise OperationError(f'删除实例：{tag}失败')
             fm_info = join(instance.path, '.lyl232fm', 'info') if instance.path else None
             if fm_info and exists(fm_info):
                 try:
@@ -1069,7 +1083,8 @@ class QueryRedundantFileScript(FileMD5ComputingScript):
                                 break
                             for each in keep.split(' '):
                                 each = int(each)
-                                assert 0 <= each < len(records)
+                                if not (0 <= each < len(records)):
+                                    raise AssertionError
                                 keep_ids.add(each)
                             break
                         except ValueError:
@@ -1192,7 +1207,7 @@ class QueryDirectoryFileRecordsExistenceScript(FileMD5ComputingScript):
                         p, md5 = line.strip().split('\\')
                         md5_cache[p] = md5
             except Exception as e:
-                RunTimeError(f'读取MD5缓存文件：{md5cache_path}失败，原因是{e}，请删除手动删除该文件')
+                raise RunTimeError(f'读取MD5缓存文件：{md5cache_path}失败，原因是{e}，请删除手动删除该文件')
         else:
             os.makedirs(abspath(dirname(in_db_path)), exist_ok=True)
 
