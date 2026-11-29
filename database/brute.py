@@ -14,6 +14,15 @@ from base import Repository, RepositoryInstance, FileRecord
 import shutil
 
 
+def _get_data_base_file_paths(directory_path: str) -> Tuple[str, str, str, str]:
+    return (
+        join(directory_path, 'repositories.jsonl'),
+        join(directory_path, 'repository_root.jsonl'),
+        join(directory_path, 'repository_instance.jsonl'),
+        join(directory_path, 'file_record.jsonl'),
+    )
+
+
 @dataclass(slots=True)
 class BruteDatabaseImage:
     # 所有仓库
@@ -50,6 +59,48 @@ class BruteDatabaseImage:
             next_file_record_id=self.next_file_record_id
         )
 
+    def _write_image_to_directory(self, directory_path: str):
+        """把镜像完整写入指定目录的四个 jsonl 文件，目录必须已存在。"""
+        (
+            repository_file_path,
+            repository_root_file_path,
+            repository_instance_file_path,
+            file_record_path
+        ) = _get_data_base_file_paths(directory_path)
+        with open(repository_file_path, 'w', encoding='utf-8') as file:
+            for name, repository in self.repository.items():
+                file.write(json.dumps(
+                    {'n': name, 'd': repository.desc},
+                    ensure_ascii=False
+                ) + '\n')
+        with open(repository_root_file_path, 'w', encoding='utf-8') as file:
+            for name, root_file_id in self.repository_root.items():
+                file.write(json.dumps(
+                    {'n': name, 'r': root_file_id},
+                    ensure_ascii=False
+                ) + '\n')
+        with open(repository_instance_file_path, 'w', encoding='utf-8') as file:
+            for repository_name, repository_instances in self.repository_instance.items():
+                for instance_name, instance in repository_instances.items():
+                    file.write(json.dumps({
+                        'r': repository_name,
+                        'i': instance_name,
+                        'p': instance.path,
+                    }, ensure_ascii=False) + '\n')
+        with open(file_record_path, 'w', encoding='utf-8') as file:
+            for file_record in self.file_record.values():
+                if file_record.file_record_id is None:
+                    raise CodingError('保存文件记录时文件记录id不能为None')
+                file.write(json.dumps({
+                    'id': file_record.file_record_id,
+                    'n': file_record.name,
+                    's': file_record.suffix,
+                    'z': file_record.size,
+                    't': file_record.modified_time,
+                    'd': file_record.directory_file_record_id,
+                    'm': file_record.md5,
+                }, ensure_ascii=False) + '\n')
+
 
 class BruteDatabase(Database):
     def __init__(self, data_base_root_path: str, logger: Callable = print):
@@ -67,15 +118,6 @@ class BruteDatabase(Database):
 
         self._current_image = self._load_image_from_file(self.main_database_path) \
             if self.is_initialized() else BruteDatabaseImage()
-
-    @staticmethod
-    def _get_data_base_file_paths(directory_path: str) -> Tuple[str, str, str, str]:
-        return (
-            join(directory_path, 'repositories.jsonl'),
-            join(directory_path, 'repository_root.jsonl'),
-            join(directory_path, 'repository_instance.jsonl'),
-            join(directory_path, 'file_record.jsonl'),
-        )
 
     @staticmethod
     def _build_file_record_paths(
@@ -107,7 +149,7 @@ class BruteDatabase(Database):
             repository_root_file_path,
             repository_instance_file_path,
             file_record_path
-        ) = cls._get_data_base_file_paths(directory_path)
+        ) = _get_data_base_file_paths(directory_path)
         repository = {}
         repository_root = {}
         repository_instance = {}
@@ -179,96 +221,52 @@ class BruteDatabase(Database):
         )
 
     def save_current_image_to_database(self):
-        # 先移动已经备份好的到一个临时的位置
-        if not exists(self.main_database_path):
-            os.makedirs(self.main_database_path, exist_ok=False)
-
-        # 如果要移动的临时位置已经有了，那直接删除
+        """原子地落盘当前镜像：先写临时目录，再用 os.replace 替换 main。"""
+        os.makedirs(self.main_database_path, exist_ok=True)
         if exists(self.temp_backup_database_path):
             shutil.rmtree(self.temp_backup_database_path)
+        os.makedirs(self.temp_backup_database_path, exist_ok=False)
 
+        # 第一步：把完整的新镜像写到临时目录，失败时 main 和 backup 都不受影响
+        try:
+            self._current_image._write_image_to_directory(self.temp_backup_database_path)
+        except Exception as e:
+            shutil.rmtree(self.temp_backup_database_path, ignore_errors=True)
+            raise RunTimeError(f'写入临时数据库时发生异常：{e}')
+
+        # 第二步：把当前 main 复制到 backup，作为上一代快照
         if exists(self.backup_database_path):
-            shutil.move(self.backup_database_path, self.temp_backup_database_path)
+            shutil.rmtree(self.backup_database_path)
         os.makedirs(self.backup_database_path, exist_ok=False)
-
-        main_files = (
-            main_repository_file_path,
-            main_repository_root_file_path,
-            main_repository_instance_file_path,
-            main_file_record_path
-        ) = self._get_data_base_file_paths(self.main_database_path)
-
-        (
-            backup_repository_file_path,
-            backup_repository_root_file_path,
-            backup_repository_instance_file_path,
-            backup_file_record_path
-        ) = self._get_data_base_file_paths(self.backup_database_path)
-
-        # 移动主数据库到备份路径
+        main_files = _get_data_base_file_paths(self.main_database_path)
+        backup_files = _get_data_base_file_paths(self.backup_database_path)
         try:
-            shutil.copy2(main_repository_file_path, backup_repository_file_path)
-            shutil.copy2(main_repository_root_file_path, backup_repository_root_file_path)
-            shutil.copy2(main_repository_instance_file_path, backup_repository_instance_file_path)
-            shutil.copy2(main_file_record_path, backup_file_record_path)
+            for main_file, backup_file in zip(main_files, backup_files):
+                if exists(main_file):
+                    shutil.copy2(main_file, backup_file)
+                else:
+                    with open(backup_file, 'w', encoding='utf-8'):
+                        pass
         except Exception as e:
-            # 回退之前的动作
+            shutil.rmtree(self.backup_database_path, ignore_errors=True)
+            shutil.rmtree(self.temp_backup_database_path, ignore_errors=True)
+            raise RunTimeError(f'备份主数据库时发生异常：{e}')
+
+        # 第三步：逐个原子替换 main 里的四个文件，失败时用 backup 回滚
+        staging_files = _get_data_base_file_paths(self.temp_backup_database_path)
+        try:
+            for staging_file, main_file in zip(staging_files, main_files):
+                os.replace(staging_file, main_file)
+        except Exception as e:
             try:
-                shutil.rmtree(self.backup_database_path)
-                if exists(self.temp_backup_database_path):
-                    shutil.move(self.backup_database_path, self.temp_backup_database_path)
+                for backup_file, main_file in zip(backup_files, main_files):
+                    if exists(backup_file):
+                        os.replace(backup_file, main_file)
             except Exception as internal_e:
-                raise RunTimeError(f'无法备份主数据库并且无法回退已经执行的备份操作，异常：{internal_e}，复制主数据库时异常：{e}')
-            raise RunTimeError(f'无法备份主数据库，异常：{e}')
-
-        image = self._current_image
-
-        # 写入主数据
-        try:
-            with open(main_repository_file_path, 'w', encoding='utf-8') as file:
-                for name, repository in image.repository.items():
-                    file.write(json.dumps(
-                        {'n': name, 'd': repository.desc},
-                        ensure_ascii=False
-                    ) + '\n')
-            with open(main_repository_root_file_path, 'w', encoding='utf-8') as file:
-                for name, root_file_id in image.repository_root.items():
-                    file.write(json.dumps(
-                        {'n': name, 'r': root_file_id},
-                        ensure_ascii=False
-                    ) + '\n')
-            with open(main_repository_instance_file_path, 'w', encoding='utf-8') as file:
-                for repository_name, repository_instances in image.repository_instance.items():
-                    for instance_name, instance in repository_instances.items():
-                        file.write(json.dumps({
-                            'r': repository_name,
-                            'i': instance_name,
-                            'p': instance.path,
-                        }, ensure_ascii=False) + '\n')
-            with open(main_file_record_path, 'w', encoding='utf-8') as file:
-                for file_record in image.file_record.values():
-                    if file_record.file_record_id is None:
-                        raise CodingError('保存文件记录时文件记录id不能为None')
-                    file.write(json.dumps({
-                        'id': file_record.file_record_id,
-                        'n': file_record.name,
-                        's': file_record.suffix,
-                        'z': file_record.size,
-                        't': file_record.modified_time,
-                        'd': file_record.directory_file_record_id,
-                        'm': file_record.md5,
-                    }, ensure_ascii=False) + '\n')
-
-        except Exception as e:
-            for each in main_files:
-                if exists(each):
-                    os.remove(each)
-            if not exists(self.backup_database_path):
-                raise RunTimeError(f'写入主数据库时发生异常：{e}，但找不到备份数据库')
-            shutil.move(self.backup_database_path, self.main_database_path)
-            if exists(self.temp_backup_database_path):
-                shutil.move(self.temp_backup_database_path, self.backup_database_path)
+                raise RunTimeError(f'写入主数据库失败且无法回滚，写入异常：{e}，回滚异常：{internal_e}')
             raise RunTimeError(f'写入主数据库时发生异常：{e}')
+
+        shutil.rmtree(self.temp_backup_database_path, ignore_errors=True)
 
     def copy_current_image(self) -> BruteDatabaseImage:
         return self._current_image.copy
@@ -288,7 +286,7 @@ class BruteDatabase(Database):
             repository_root_file_path,
             repository_instance_file_path,
             file_record_path
-        ) = self._get_data_base_file_paths(self.main_database_path)
+        ) = _get_data_base_file_paths(self.main_database_path)
         os.makedirs(self.main_database_path, exist_ok=True)
         with open(repository_file_path, 'w', encoding='utf-8') as _:
             pass
@@ -300,7 +298,7 @@ class BruteDatabase(Database):
             pass
 
     def is_initialized(self) -> bool:
-        return all(exists(each) for each in self._get_data_base_file_paths(self.main_database_path))
+        return all(exists(each) for each in _get_data_base_file_paths(self.main_database_path))
 
     def delete_database(self):
         """
@@ -314,8 +312,8 @@ class BruteDatabase(Database):
     def dump_database(self, directory_path: str):
         os.makedirs(directory_path, exist_ok=False)
         for src, dst in zip(
-                self._get_data_base_file_paths(self.main_database_path),
-                self._get_data_base_file_paths(directory_path)
+                _get_data_base_file_paths(self.main_database_path),
+                _get_data_base_file_paths(directory_path)
         ):
             shutil.copy2(src, dst)
 
