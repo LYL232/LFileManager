@@ -68,6 +68,15 @@ class CliTest(unittest.TestCase):
         self.assert_ok(result)
         self.assertIn('my description with spaces', result.stdout)
 
+    def test_query_commands_auto_initialize(self):
+        for args in (['fin', 'anything'], ['fis', '.txt'], ['qrf']):
+            with tempfile.TemporaryDirectory() as tmp:
+                db_root = os.path.join(tmp, 'db')
+                config = make_temp_config(db_root)
+                result = run_cli(config, args)
+                self.assert_ok(result)
+                self.assertTrue(os.path.exists(os.path.join(db_root, 'main', 'repositories.jsonl')))
+
     def test_validation_still_active_under_optimized_mode(self):
         self.assert_ok(run_cli(self.config, ['init_db']))
         result = run_cli(self.config, ['fr', 'nonexist'], optimized=True)

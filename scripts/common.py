@@ -978,6 +978,7 @@ class QueryFileRecordScript(DataBaseScript):
 class QueryRedundantFileScript(FileMD5ComputingScript):
     def __call__(self, *args):
         self.check_empty_args(*args)
+        self.init_db_if_needed()
         self._process_common_size_file_records(self.db.query_common_size_without_md5_files())
         self._process_common_size_md5_file_records(self.db.query_common_md5_files())
 
@@ -1148,6 +1149,7 @@ class FindInColumnScript(DataBaseScript, metaclass=ABCMeta):
         :return: 0表示执行正常
         """
         self.check_empty_args(*args)
+        self.init_db_if_needed()
         outputs = self.file_record_output_lines(self.db.find_in_file_path(self._item_name(), keyword.strip()))
         self.write_or_output_lines_to_file(outputs, write_path)
         return 0
