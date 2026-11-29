@@ -4,8 +4,7 @@
 import os
 from os.path import join, exists, abspath, dirname
 from scripts import DataBaseScript
-from base import FileRecord, Repository, RepositoryInstance
-from error import RunTimeError, OperationError
+from error import OperationError
 
 
 class InitializeDataBaseScript(DataBaseScript):

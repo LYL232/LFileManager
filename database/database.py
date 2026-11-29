@@ -274,43 +274,11 @@ class Database(metaclass=ABCMeta):
         :return: [md5] -> [file_record]
         """
 
-    @abstractmethod
-    def initialize_repositories(self, repositories: List[Repository]) -> int:
-        """
-        创建指定的仓库，用于从文件中恢复初始化
-        :param repositories: 记录列表
-        :return: 创建的记录个数
-        """
-
-    @abstractmethod
-    def initialize_repository_instances(self, instances: List[RepositoryInstance]) -> int:
-        """
-        创建指定的仓库实例，用于从文件中恢复初始化
-        :param instances: 仓库实例
-        :return: 创建记录的个数
-        """
-
     def file_record_path(self, record: FileRecord) -> str:
         """
         获取文件记录的仓库内相对路径
         :param record: 文件记录
         :return: 仓库内路径
-        """
-
-    @abstractmethod
-    def initialize_file_records(self, records: List[FileRecord]) -> int:
-        """
-        创建指定文件记录，用于从文件中恢复初始化
-        :param records: 记录列表
-        :return: 创建记录的个数
-        """
-
-    @abstractmethod
-    def initialize_repository_root_fire_record(self, mappings: List[Tuple[str, int]]) -> int:
-        """
-        创建指定文件记录，用于从文件中恢复初始化
-        :param mappings: 记录列表
-        :return: 创建记录的个数
         """
 
     @abstractmethod

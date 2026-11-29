@@ -7,13 +7,9 @@ from typing import Dict
 from error import DataError
 
 
-# from base import RepositoryInstance
-
-
 class FileRecord:
     # 计算md5值时一次性读入的字节大小
     FILE_MD5_COMPUTE_READ_BUFFER = 128 * 1024 * 1024  # 128M
-    __INSTANCE: Dict[int, FileRecord] = {}
 
     """
     描述一个文件的类

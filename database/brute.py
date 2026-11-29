@@ -553,40 +553,10 @@ class BruteDatabase(Database):
             md5_classified.setdefault(record.md5, []).append(record)
         return {md5: records for md5, records in md5_classified.items() if len(records) > 1}
 
-    def initialize_repositories(self, repositories: List[Repository]) -> int:
-        image = self._current_image
-        if len(image.repository) != 0:
-            raise DataError(f'初始化仓库数据时，仓库数据不为空，目前数据为：{image.repository}')
-        for repository in repositories:
-            image.repository[repository.name] = repository.copy
-        return len(repositories)
-
-    def initialize_repository_instances(self, instances: List[RepositoryInstance]) -> int:
-        image = self._current_image
-        if len(image.repository_instance) != 0:
-            raise DataError(f'初始化仓库实例数据时，仓库实例数据不为空，目前数据为：{image.repository_instance}')
-        for instance in instances:
-            image.repository_instance[(instance.repository.name, instance.instance_name)] = instance.copy
-        return len(instances)
-
-    def initialize_file_records(self, records: List[FileRecord]) -> int:
-        image = self._current_image
-        if len(image.file_record) != 0:
-            raise DataError(f'初始化文件记录数据时，文件记录数据不为空，目前数据为：{image.file_record}')
-        for record in records:
-            image.file_record[record.file_record_id] = record.copy
-        return len(records)
-
     def file_record_path(self, record: FileRecord) -> str:
         if record.file_record_id is not None:
             return self._current_image.file_record_path.get(record.file_record_id, '')
         return ''
-
-    def initialize_repository_root_fire_record(self, mappings: List[Tuple[str, int]]) -> int:
-        image = self._current_image
-        for repository_name, file_record_id in mappings:
-            image.repository_root[repository_name] = file_record_id
-        return len(mappings)
 
     def find_in_file_path(
             self, record_property: str, keyword: str, repository_name: str | None = None

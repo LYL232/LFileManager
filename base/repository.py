@@ -3,10 +3,7 @@ from dataclasses import dataclass
 from typing import List, Tuple
 from os.path import isdir, join, abspath
 import hashlib
-from os.path import join
 import os
-import time
-from datetime import datetime
 
 from base import FileRecord
 from error import OperationError
@@ -41,24 +38,6 @@ class RepositoryInstance:
     @property
     def copy(self) -> RepositoryInstance:
         return RepositoryInstance(self.repository_name, self.instance_name, self.path)
-
-    @classmethod
-    def get_file_paths_of_dir(cls, dir_abs_path: str) -> List[str]:
-        """
-        获取指定绝对路径下的所有文件的绝对路径
-        :param dir_abs_path: 目录的绝对路径
-        :return: 所有文件的绝对路径
-        """
-        if not isdir(dir_abs_path):
-            return []
-        res = []
-        for each in os.listdir(dir_abs_path):
-            file = join(dir_abs_path, each)
-            if isdir(file):
-                res.extend(cls.get_file_paths_of_dir(file))
-            else:
-                res.append(file)
-        return res
 
     def get_directory_file_records(self, dir_abs_path: str) -> List[Tuple[str, FileRecord]]:
         """
