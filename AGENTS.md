@@ -27,6 +27,59 @@
 - 仓库描述只要求非空字符串，允许空格；仓库名仍用 `name_single_character_check`。
 - 数据库配置：项目根目录 `database_config.json`（被 gitignore），缺失时回退到 `{'database': 'brute', 'data_base_root_path': '%.lfm_default_database'}`。
 
+## 前后端分层与 GUI 设计（当前接手主线）
+
+### 分层
+
+- `base/`、`error/`、`database/`：领域模型与纯文本存储，保持不动。
+- `backend/`：与界面无关的业务逻辑（禁止 `input`/`print`），供 CLI 与 GUI 两个前端共用。
+- `scripts/`：命令行前端，含入口 `scripts/cli.py` 与 `scripts/__main__.py`。
+- `gui/`：GUI 前端，当前仅占位，见下方设计。
+- 入口：`python run.py` 与 `python -m scripts` 等价；`run.py` 只转发到 `scripts.cli.main`。
+
+### 本轮已完成的整理
+
+- 命令行入口、参数解析、配置解析、命令分发已从 `run.py` 迁入 `scripts/cli.py`。
+- `backend/` 已有：`config.py`（配置解析/加载/打开数据库，兼容 BOM）、`sync.py`（`SyncDiff` + `compute_sync_diff`）、`redundant.py`（按大小/MD5 分类、按记录找物理实例）。
+- `scripts` 已改为调用上述 backend 逻辑，删除重复实现。
+- `gui/__init__.py` 仅占位，无实现。
+- 测试从 32 增至 34 例，全绿。
+
+### 已确认的设计决策
+
+- GUI 框架：PySide6。
+- 界面语言：中文。
+- 主界面：单窗口 + 左右分栏（左侧仓库树，右侧文件记录表）。
+- 两个前端并行：CLI 与 GUI 都调用同一套 backend 逻辑，只是交互方式不同。
+
+### 后端门面（下一步必须先做）
+
+在 `backend` 增加操作门面（建议 `backend/application.py` 的 `FileManagerApp`），包装一个 `Database`，把每个命令变成返回结构化结果的方法，例如 `list_repositories` / `create_repository` / `remove_repository` / `sync_instance`（先算差异再应用）/ `query_redundant` / `delete_file_records` 等。
+
+交互点用回调协议接出（CLI 用终端实现、GUI 用对话框实现）：
+
+- `confirm(message) -> bool`
+- `choose(prompt, options) -> selection`
+- `notify(message)`
+- `progress(done, total)`（支持取消）
+
+要求：先把现有 `scripts/common.py` 中混在脚本里的交互式决策流程（同步应用、安全删除、查重去重、qde 等）迁移到该门面，同时保持 CLI 现有行为与所有测试不变；迁移完成并全绿后再开始写 GUI 代码。
+
+### GUI 设计
+
+- 主窗口：左侧仓库树（仓库 -> 实例，右键提供 mkrepo / mkins / sync / cm / rm）；右侧文件记录表（相对路径、大小、修改时间、MD5 是否已计算），顶部搜索框对应 fin / fis，工具栏放 fr / size / qrf / qde / dump_db / clear_db；底部状态栏显示数据库位置与进度。
+- 同步（sync/manage）：独立对话框或向导，把 backend 算出的「新增/删除/修改/匹配」列成可勾选表，支持逐项选择动作，用户确认后才执行，保持“先出完整变更清单、逐行确认”的保守风格。
+- 查重（qrf）：专门视图，按大小/MD5 分组展示重复组，复选框选择保留项，删除只作用于数据库记录，并保留二次确认。
+- 线程与一致性：MD5 计算、同步、qde 等耗时操作放后台线程，UI 只消费 progress 回调并支持取消；同一时刻只持有一个打开的数据库镜像，操作后刷新对应视图。
+- 错误处理：`OperationError` -> 警告对话框，`ArgumentError` -> 输入校验提示，未知异常 -> 错误对话框。
+
+### 接手步骤（顺序）
+
+1. 先实现 `backend/application.py` 门面 + 回调协议，并把 `scripts` 迁到门面上，跑通 `python run_tests.py`（保持全绿，34 例）。
+2. 只读浏览：仓库树 + 文件表 + 搜索（ls / fr / fin / fis / size）。
+3. 低风险写操作：mkrepo / mkins / rm / cm / dump_db / clear_db。
+4. 同步向导与查重去重（sync / qrf / qde，含进度与后台线程）。
+
 ## 已完成（历史迁移 + 本轮收尾）
 
 ### 历史迁移
@@ -50,7 +103,7 @@
 - `fin`/`fis`/`qrf` 补上自动建库，与其它查询命令一致。
 - 测试套件：`run_tests.py` + `tests/`，32 个用例。
 
-## 待办（剩余）
+## 旧待办（GUI 主线完成后继续）
 
 1. 删除死代码 `Database.all_repositories` / `BruteDatabase.all_repositories`（无调用者，确认后删）。
 2. 规模验收：用接近百万条记录测一次加载、展开路径、落盘耗时，确认内存方案可接受。
@@ -59,6 +112,6 @@
 
 ## 验证方式
 
-- 每次改动后必须 `python run_tests.py` 全绿（当前 32 用例）。
+- 每次改动后必须 `python run_tests.py` 全绿（当前 34 用例，含 backend 用例）。
 - 语法检查：`python -c "import ast,glob; [ast.parse(open(f, encoding='utf-8').read()) for f in glob.glob('**/*.py', recursive=True)]"`。
 - 测试产物（`.lfm_default_database`、临时目录）用完清理。

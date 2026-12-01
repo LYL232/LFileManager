@@ -13,6 +13,7 @@ from scripts import DataBaseScript, SingleTransactionScript, FileMD5ComputingScr
 from database import name_single_character_check
 from error import OperationError, RunTimeError, CodingError, DataError
 from base import FileRecord, RepositoryInstance
+from backend import classify_by_size_and_md5, compute_sync_diff, find_instance_for_record
 
 
 class MakeDirectoryScript(SingleTransactionScript):
@@ -142,18 +143,8 @@ class MakeRepositoryInstanceScript(FileMD5ComputingScript):
             return 0
 
         local_records = dict(local_path_records)
-        db_by_path = {self.db.query_file_record_path(each): each for each in db_records}
-        local_paths, db_paths = set(local_records.keys()), set(db_by_path.keys())
-        common_path = local_paths & db_paths
-        local_only = local_paths - db_paths
-        db_only = db_paths - local_paths
-        conflict = [
-            p for p in common_path
-            if local_records[p].size != db_by_path[p].size
-            or local_records[p].modified_time != db_by_path[p].modified_time
-        ]
-
-        self._print_sync_preview(local_only, db_only, conflict, len(common_path) - len(conflict))
+        diff = compute_sync_diff(local_records, db_records, self.db.query_file_record_path)
+        self._print_sync_preview(diff.local_only, diff.db_only, diff.conflict, diff.matched_count)
         if not self.input_query('是否按上述清单执行同步？'):
             print('已取消')
             return 0
@@ -982,15 +973,6 @@ class QueryRedundantFileScript(FileMD5ComputingScript):
         self._process_common_size_file_records(self.db.query_common_size_without_md5_files())
         self._process_common_size_md5_file_records(self.db.query_common_md5_files())
 
-    def _find_instance_for_record(self, record: FileRecord):
-        """在受管理实例中寻找该文件记录对应的物理路径，找不到返回 None。"""
-        rel = self.db.query_file_record_path(record).strip('/')
-        for repository in self.db.repositories():
-            for instance in self.db.query_repository_instances(repository.name).values():
-                if instance.path is not None and exists(join(instance.path, *rel.split('/'))):
-                    return instance
-        return None
-
     def _process_common_size_file_records(self, size2records: Dict[int, List[FileRecord]]):
         """处理大小相同但没有 MD5 的文件记录。"""
         if len(size2records) == 0:
@@ -1000,7 +982,7 @@ class QueryRedundantFileScript(FileMD5ComputingScript):
         def action_a():
             found_records, not_found_records = [], []
             for record in all_records:
-                instance = self._find_instance_for_record(record)
+                instance = find_instance_for_record(self.db, record)
                 if instance is None:
                     not_found_records.append(record)
                     continue
@@ -1031,22 +1013,6 @@ class QueryRedundantFileScript(FileMD5ComputingScript):
             {'ls': ('[写入文件路径（可选）]', '列出这些文件的目录路径和大小 [写入指定的文件中]', action_ls)}
         )
 
-    @staticmethod
-    def _size_md5_classified(md5_to_file_records: Dict[str, List[FileRecord]]) \
-            -> Dict[int, Dict[str, List[FileRecord]]]:
-        size_md5_to_file_records = {}
-        for md5, records in md5_to_file_records.items():
-            for record in records:
-                size = record.size
-                size_classified = size_md5_to_file_records.get(size, None)
-                if size_classified is None:
-                    size_md5_to_file_records[size] = size_classified = {}
-                size_md5_classified = size_classified.get(md5, None)
-                if size_md5_classified is None:
-                    size_classified[md5] = size_md5_classified = []
-                size_md5_classified.append(record)
-        return size_md5_to_file_records
-
     def _process_common_size_md5_file_records(
             self,
             md5_to_file_records: Dict[str, List[FileRecord]]
@@ -1054,7 +1020,7 @@ class QueryRedundantFileScript(FileMD5ComputingScript):
         if len(md5_to_file_records) == 0:
             return
 
-        size_md5_to_file_records = self._size_md5_classified(md5_to_file_records)
+        size_md5_to_file_records = classify_by_size_and_md5(md5_to_file_records)
 
         def action_a():
             size_list = sorted(size_md5_to_file_records.keys(), reverse=True)

@@ -7,7 +7,8 @@ from os.path import join, dirname, exists, isdir, abspath, samefile
 import time
 from tqdm import tqdm
 
-from database import DATABASE_CLASS, Database
+from database import Database
+from backend import load_database_config, open_database
 from error import ArgumentError, CodingError, RunTimeError, OperationError
 from base import FileRecord, RepositoryInstance, Repository
 
@@ -265,9 +266,7 @@ class BaseScript(metaclass=ABCMeta):
 class DataBaseScript(BaseScript, metaclass=ABCMeta):
     def __init__(self, database_config: Union[str, dict], *args, database: Database | None = None, **kwargs):
         super().__init__(*args, **kwargs)
-        if isinstance(database_config, str):
-            with open(database_config, 'r', encoding='utf8') as file:
-                database_config = json.load(file)
+        database_config = load_database_config(database_config)
         if not isinstance(database_config, dict):
             raise CodingError('database_config 配置必须是字典')
         self.database_config = database_config
@@ -290,9 +289,7 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
         return self._db
 
     def __enter__(self):
-        database_config = self.database_config.copy()
-        database = database_config.pop('database')
-        self._db = DATABASE_CLASS[database](**database_config)
+        self._db = open_database(self.database_config)
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
