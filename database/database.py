@@ -253,13 +253,6 @@ class Database(metaclass=ABCMeta):
         """
 
     @abstractmethod
-    def all_repositories(self) -> List[Repository]:
-        """
-        获取所有仓库信息
-        :return: 仓库列表
-        """
-
-    @abstractmethod
     def query_common_size_without_md5_files(self) \
             -> Dict[int, List[FileRecord]]:
         """

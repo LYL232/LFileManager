@@ -53,6 +53,22 @@ Windows 下可以直接使用项目根目录里的 `lfm.bat`（cmd）或 `lfm.ps
 
 运行时也可以用 `--database_config <配置文件>` 指定其他配置文件，例如 `lfm --database_config my_config.json ls`。如果没有任何配置文件，程序会自动回退到默认位置 `.lfm_default_database`。
 
+## 启动图形界面（GUI）
+
+在项目根目录下，激活已安装依赖的 Python 环境后执行：
+
+```bash
+python -m gui
+```
+
+如果使用 conda 环境，也可以用：
+
+```bash
+conda run -n lcollect python -m gui
+```
+
+GUI 与命令行共用同一套 backend 逻辑和数据库配置：左侧仓库树（仓库 -> 实例），右侧文件记录表，顶部搜索框对应 `fin` / `fis`，工具栏提供 `fr` / `size` / `qrf` / `qde` / `dump_db` / `clear_db`；右键仓库或实例可执行 `mkrepo` / `mkins` / `sync` / `cm` / `rm`。同步、查重、目录检查等耗时操作在后台线程执行并显示进度。
+
 # 用户手册
 
 ## 概念

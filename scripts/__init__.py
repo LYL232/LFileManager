@@ -1,4 +1,4 @@
-from .base import BaseScript, DataBaseScript, SingleTransactionScript, FileMD5ComputingScript
+from .base import BaseScript, DataBaseScript
 from .database import InitializeDataBaseScript, ClearDataBaseScript, DumpDatabaseScript
 from .common import (
     MakeRepositoryInstanceScript,

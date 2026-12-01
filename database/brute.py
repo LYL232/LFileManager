@@ -529,9 +529,6 @@ class BruteDatabase(Database):
     def all_file_records(self) -> List[FileRecord]:
         return list(self._current_image.file_record.values())
 
-    def all_repositories(self) -> List[Repository]:
-        return list(self._current_image.repository.values())
-
     def query_common_size_without_md5_files(self) -> Dict[int, List[FileRecord]]:
         size_classified = {}
         for record in self.all_file_records():

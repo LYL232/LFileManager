@@ -43,7 +43,8 @@
 - `backend/` 已有：`config.py`（配置解析/加载/打开数据库，兼容 BOM）、`sync.py`（`SyncDiff` + `compute_sync_diff`）、`redundant.py`（按大小/MD5 分类、按记录找物理实例）。
 - `scripts` 已改为调用上述 backend 逻辑，删除重复实现。
 - `gui/__init__.py` 仅占位，无实现。
-- 测试从 32 增至 34 例，全绿。
+- 测试从 32 增至 37 例，全绿。
+- `backend/application.py` 门面 + 回调协议已实现，`scripts` 已迁移到门面（详见“后端门面”一节）。
 
 ### 已确认的设计决策
 
@@ -75,10 +76,10 @@
 
 ### 接手步骤（顺序）
 
-1. 先实现 `backend/application.py` 门面 + 回调协议，并把 `scripts` 迁到门面上，跑通 `python run_tests.py`（保持全绿，34 例）。
-2. 只读浏览：仓库树 + 文件表 + 搜索（ls / fr / fin / fis / size）。
-3. 低风险写操作：mkrepo / mkins / rm / cm / dump_db / clear_db。
-4. 同步向导与查重去重（sync / qrf / qde，含进度与后台线程）。
+1. 先实现 `backend/application.py` 门面 + 回调协议，并把 `scripts` 迁到门面上，跑通 `python run_tests.py`（保持全绿，37 例）。（已完成）
+2. 只读浏览：仓库树 + 文件表 + 搜索（ls / fr / fin / fis / size）。（已完成）
+3. 低风险写操作：mkrepo / mkins / rm / cm / dump_db / clear_db。（已完成）
+4. 同步向导与查重去重（sync / qrf / qde，含进度与后台线程）。（已完成）
 
 ## 已完成（历史迁移 + 本轮收尾）
 
@@ -101,17 +102,34 @@
 - 默认数据库配置缺失时回退到内置默认。
 - 仓库描述允许空格。
 - `fin`/`fis`/`qrf` 补上自动建库，与其它查询命令一致。
-- 测试套件：`run_tests.py` + `tests/`，32 个用例。
+- 测试套件：`run_tests.py` + `tests/`，37 个用例。
+
+### 后端门面迁移（本轮）
+
+- 新增 `backend/application.py`：`FileManagerApp` 门面 + `Callbacks` 回调协议（`confirm`/`choose`/`notify`/`progress`）、`Option`、`human_readable_size`。
+- `scripts/common.py`、`scripts/database.py` 改为薄 CLI 适配层，仓库/实例 CRUD、同步、安全删除、查重去重、qde、dump/restore/clear 等业务逻辑全部委托给门面。
+- `scripts/base.py` 增加 `TerminalCallbacks`（把回调协议接到终端），`query_actions` 增加返回值，`human_readable_size` 复用 backend 实现。
+- 修复安全删除逻辑：原实现会把“无备份”记录重复加入待删列表，删除时触发 KeyError；现按 `same_ids - deleting_ids` 判定记录是否安全。
+- 37 个测试全绿。
+
+### GUI 实现（本轮）
+
+- 入口：`python -m gui`（`gui/__main__.py`），主窗口 `gui/main_window.py`。
+- 左侧仓库树（仓库 -> 实例，右键 mkrepo / mkins / sync / cm / rm）；右侧文件记录表（相对路径、大小、修改时间、MD5 是否已计算）；顶部搜索框对应 fin / fis；工具栏放 fr / size / qrf / qde / dump_db / clear_db；底部状态栏显示数据库位置与进度。
+- 同步向导 `gui/sync_dialog.py`：把 backend 算出的「新增/删除/修改」列成可勾选表，逐项可选动作，确认后在后台线程执行；查重 `gui/redundant_dialog.py`：按大小/MD5 分组，勾选删除数据库记录并保留二次确认。
+- 回调桥 `gui/qt_callbacks.py`：把 notify/progress 接到 Qt；后台任务 `gui/workers.py` 用 QThread 执行耗时操作，progress 支持取消。
+- 错误处理：`OperationError` -> 警告对话框，`ArgumentError` -> 输入校验提示，未知异常 -> 错误对话框。
 
 ## 旧待办（GUI 主线完成后继续）
 
 1. 删除死代码 `Database.all_repositories` / `BruteDatabase.all_repositories`（无调用者，确认后删）。
 2. 规模验收：用接近百万条记录测一次加载、展开路径、落盘耗时，确认内存方案可接受。
 3. （可选）更强一致性：四个 JSONL 的跨文件原子替换仍有一小窗口；如需“全有或全无”，可改成“世代目录 + 指针文件”。
-4. `ClearDataBaseScript` 默认导出目录已存在时会循环询问，可加更明确的退出/覆盖选项。
+4. `ClearDataBaseScript` 默认导出目录已存在时会循环询问，可加更明确的退出/覆盖选项。（已完成：增加 `q` 退出）
+5. 清理 `scripts/base.py` 迁移后遗留的 `SingleTransactionScript` / `FileMD5ComputingScript` 及其方法（现无调用者，确认后删）。（已完成）
 
 ## 验证方式
 
-- 每次改动后必须 `python run_tests.py` 全绿（当前 34 用例，含 backend 用例）。
+- 每次改动后必须 `python run_tests.py` 全绿（当前 37 用例，含 backend 用例）。
 - 语法检查：`python -c "import ast,glob; [ast.parse(open(f, encoding='utf-8').read()) for f in glob.glob('**/*.py', recursive=True)]"`。
 - 测试产物（`.lfm_default_database`、临时目录）用完清理。

@@ -12,6 +12,13 @@ from .config import (
 )
 from .sync import SyncDiff, compute_sync_diff
 from .redundant import classify_by_size_and_md5, find_instance_for_record
+from .application import (
+    Callbacks,
+    FileManagerApp,
+    Option,
+    SyncPlan,
+    human_readable_size,
+)
 
 __all__ = [
     'DEFAULT_DATABASE_CONFIG',
@@ -22,4 +29,9 @@ __all__ = [
     'compute_sync_diff',
     'classify_by_size_and_md5',
     'find_instance_for_record',
+    'Callbacks',
+    'FileManagerApp',
+    'Option',
+    'SyncPlan',
+    'human_readable_size',
 ]

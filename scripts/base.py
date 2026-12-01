@@ -4,11 +4,11 @@ import json
 from json.decoder import JSONDecodeError
 import os
 from os.path import join, dirname, exists, isdir, abspath, samefile
-import time
 from tqdm import tqdm
 
 from database import Database
 from backend import load_database_config, open_database
+from backend.application import FileManagerApp, Option, human_readable_size as _human_readable_size
 from error import ArgumentError, CodingError, RunTimeError, OperationError
 from base import FileRecord, RepositoryInstance, Repository
 
@@ -67,19 +67,7 @@ class BaseScript(metaclass=ABCMeta):
 
     @staticmethod
     def human_readable_size(byte_size: int) -> str:
-        if byte_size < 1024.0:
-            return f'{byte_size}B'
-        byte_size /= 1024.0
-        if byte_size < 1024:
-            return '%.2fKB' % byte_size
-        byte_size /= 1024.0
-        if byte_size < 1024:
-            return '%.2fMB' % byte_size
-        byte_size /= 1024.0
-        if byte_size < 1024:
-            return '%.2fGB' % byte_size
-        byte_size /= 1024.0
-        return '%.2fTB' % byte_size
+        return _human_readable_size(byte_size)
 
     @staticmethod
     def read_csv(path: str, ignore_header: bool = False) -> List[tuple]:
@@ -288,6 +276,10 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
             )
         return self._db
 
+    @property
+    def app(self) -> FileManagerApp:
+        return FileManagerApp(self.db, TerminalCallbacks())
+
     def __enter__(self):
         self._db = open_database(self.database_config)
         return self
@@ -389,6 +381,7 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
                 else:
                     continue
             prompt = '无法识别该命令，请重新输入：'
+        return inputs
 
     @staticmethod
     def _query_action_skip():
@@ -498,102 +491,41 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
                 return path
         return None
 
-class FileMD5ComputingScript(DataBaseScript, metaclass=ABCMeta):
-    # 计算md5时多少秒写入数据库一次
-    MD5_COMPUTING_SAVE_FREQUENCY = 3
 
-    def file_md5_computing_transactions(
-            self,
-            repository_instance: RepositoryInstance,
-            records: List[FileRecord],
-            func,
-            *args, **kwargs) -> list:
-        """
-        分批次地计算文件的MD5值并存入数据库中，防止MD5计算时间太久出异常导致很多计算资源白白浪费
-        :param repository_instance: 仓库实例
-        :param records: 需要进行操作的文件记录列表
-        :param func: 数据库更新函数
-        :param args: 数据库更新函数需要的位置参数
-        :param kwargs: 数据库更新函数需要的键值参数
-        :return: 每个批次执行后的结果列表
-        """
-        res, batch = [], []
-        last_commit_time = time.time()
-        for record in tqdm(records, desc='计算文件md5值', disable=len(records) < 5):
+class TerminalCallbacks:
+    """把 backend 的回调协议接到终端上，供 CLI 前端复用。"""
 
-            record.md5 = repository_instance.compute_file_record_md5(self.db.query_file_record_path(record))
-            batch.append(record)
-            if time.time() - last_commit_time > self.MD5_COMPUTING_SAVE_FREQUENCY:
-                res.append(self.transaction(func, *args, **kwargs, file_records=batch))
-                batch = []
-                last_commit_time = time.time()
-        if len(batch) > 0:
-            res.append(self.transaction(func, *args, **kwargs, file_records=batch))
-        return res
+    def confirm(self, message: str) -> bool:
+        return BaseScript.input_query(message)
 
-    def insert_file_records_with_md5(
-            self,
-            repository_instance: RepositoryInstance,
-            repository_name: str,
-            path_record_pairs: List[Tuple[str, FileRecord]]
-    ) -> list:
-        """
-        对尚未入库的本地文件记录计算 MD5 并分批写入数据库。
-        """
-        res, batch = [], []
-        last_commit_time = time.time()
-        for path, record in tqdm(path_record_pairs, desc='计算文件md5值', disable=len(path_record_pairs) < 5):
-            record.md5 = repository_instance.compute_file_record_md5(path)
-            batch.append((path, record))
-            if time.time() - last_commit_time > self.MD5_COMPUTING_SAVE_FREQUENCY:
-                res.append(self.transaction(
-                    self.db.new_file_records, repository_name, file_records=batch
-                ))
-                batch = []
-                last_commit_time = time.time()
-        if len(batch) > 0:
-            res.append(self.transaction(
-                self.db.new_file_records, repository_name, file_records=batch
-            ))
-        return res
+    def notify(self, message: str) -> None:
+        print(message)
 
+    def choose(self, prompt: str, options: Iterable[Option]) -> str:
+        options = list(options)
+        if not options:
+            return _normalize_input(input(prompt))
+        exact_actions = {}
+        cmd_actions = {}
+        for option in options:
+            if option.args_hint is not None:
+                cmd_actions[option.key] = (
+                    option.args_hint,
+                    option.hint,
+                    lambda _inputs, _key=option.key: True,
+                )
+            else:
+                exact_actions[option.key] = (option.hint, lambda _key=option.key: True)
+        return DataBaseScript.query_actions(prompt, exact_actions, cmd_actions)
 
-class SingleTransactionScript(DataBaseScript, metaclass=ABCMeta):
-    """
-    改变数据库的脚本，在DataBaseScript的基础上进行了事务包装
-    """
-
-    def __call__(self, *args) -> int:
-        self.init_db_if_needed()
-        self.before_transaction(*args)
-        transaction = self.db.begin_transaction()
-        try:
-            res = self.transaction_action(*args)
-            transaction.commit()
-            self.after_transaction_commit(*args)
-            return res
-        except Exception as e:
-            transaction.rollback()
-            raise e
-
-    def before_transaction(self, *args, **kwargs):
-        """
-        在事务开始前的动作
-        :param args: 脚本运行时参数
-        :return: None
-        """
-
-    @abstractmethod
-    def transaction_action(self, *args, **kwargs) -> int:
-        """
-        需要进行的事务操作
-        :param args: 脚本参数
-        :return: 脚本返回值
-        """
-
-    def after_transaction_commit(self, *args, **kwargs):
-        """
-        事务成功提交后的动作
-        :param args: 脚本运行时参数
-        :return: None
-        """
+    def progress(self, done: int, total: int) -> bool:
+        if total <= 0:
+            return True
+        if not hasattr(self, '_tqdm_bar') or self._tqdm_bar is None:
+            self._tqdm_bar = tqdm(total=total, desc='处理中')
+        self._tqdm_bar.n = min(done, total)
+        self._tqdm_bar.refresh()
+        if done >= total:
+            self._tqdm_bar.close()
+            self._tqdm_bar = None
+        return True
