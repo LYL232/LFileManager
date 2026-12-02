@@ -1427,6 +1427,12 @@ class FileManagerApp:
     # ------------------------------------------------------------------
     # 目录内文件是否已在库中的检查
     # ------------------------------------------------------------------
+    @dataclass(frozen=True)
+    class DirectoryExistencePlan:
+        """目录检查计划：按大小先区分出「确定不在库」与「需要算 MD5 确认」两类。"""
+        not_in_db_paths: List[str]
+        collision_pairs: List[Tuple[str, FileRecord]]
+
     def query_directory_file_records_existence(
             self,
             path: str = '.',
@@ -1435,58 +1441,101 @@ class FileManagerApp:
             not_in_db_path: str = '.lyl232fm/fr_not_in_db.log',
     ):
         self._ensure_initialized()
-        md5_cache: Dict[str, str] = {}
-        os.makedirs(abspath(dirname(md5cache_path)), exist_ok=True)
-        if exists(md5cache_path):
-            try:
-                with open(md5cache_path, 'r', encoding='utf8') as file:
-                    for line in file.readlines():
-                        p, md5 = line.strip().split('\\')
-                        md5_cache[p] = md5
-            except Exception as e:
-                raise RunTimeError(f'读取MD5缓存文件：{md5cache_path}失败，原因是{e}，请删除手动删除该文件')
-        else:
-            os.makedirs(abspath(dirname(in_db_path)), exist_ok=True)
+        plan = self.plan_directory_existence(path)
+        compute_md5 = False
+        if plan.collision_pairs:
+            total = sum(record.size for _, record in plan.collision_pairs)
+            compute_md5 = self._confirm(
+                f'有{len(plan.collision_pairs)}个文件在数据库中存在相同大小的记录'
+                f'（共{human_readable_size(total)}），是否计算MD5以确认是否重复？'
+            )
+        self.apply_directory_existence(
+            plan, compute_md5, md5cache_path, in_db_path, not_in_db_path, path
+        )
 
+    def plan_directory_existence(self, path: str = '.') -> DirectoryExistencePlan:
+        self._ensure_initialized()
+        instance = RepositoryInstance('', '', abspath(path))
+        records = instance.instance_file_records()
+        db_sizes = self._database_file_sizes()
+        not_in_db_paths: List[str] = []
+        collision_pairs: List[Tuple[str, FileRecord]] = []
+        for rel_path, record in records:
+            if record.size in db_sizes:
+                collision_pairs.append((rel_path, record))
+            else:
+                not_in_db_paths.append(rel_path)
+        return self.DirectoryExistencePlan(
+            not_in_db_paths=not_in_db_paths,
+            collision_pairs=collision_pairs,
+        )
+
+    def _database_file_sizes(self) -> Set[int]:
+        sizes: Set[int] = set()
+        for record in self.db.all_file_records():
+            if record.children_id or record.directory_file_record_id is None:
+                continue
+            sizes.add(record.size)
+        return sizes
+
+    def apply_directory_existence(
+            self,
+            plan: DirectoryExistencePlan,
+            compute_md5: bool,
+            md5cache_path: str,
+            in_db_path: str,
+            not_in_db_path: str,
+            instance_path: str,
+    ):
+        instance = RepositoryInstance('', '', abspath(instance_path))
         os.makedirs(abspath(dirname(in_db_path)), exist_ok=True)
         os.makedirs(abspath(dirname(not_in_db_path)), exist_ok=True)
 
-        instance = RepositoryInstance('', '', abspath(path))
-        records = instance.instance_file_records()
-        if len(records) == 0:
+        with open(not_in_db_path, 'w', encoding='utf8') as not_in_db_file:
+            for rel_path in plan.not_in_db_paths:
+                not_in_db_file.write(f'{rel_path}\n')
+
+        if not compute_md5 or not plan.collision_pairs:
+            self._notify(f'未计算MD5：{len(plan.collision_pairs)}个文件与数据库中存在相同大小记录')
             return
+
+        md5_cache = self._read_md5_cache(md5cache_path)
+        os.makedirs(abspath(dirname(md5cache_path)), exist_ok=True)
         with open(in_db_path, 'w', encoding='utf8') as in_db_file:
-            with open(not_in_db_path, 'w', encoding='utf8') as not_in_db_file:
+            with open(not_in_db_path, 'a', encoding='utf8') as not_in_db_file:
                 with open(md5cache_path, 'a+', encoding='utf8') as md5cache_file:
-                    self._batch_check_record_in_db(
-                        instance, records, in_db_file, not_in_db_file, md5cache_file, md5_cache
-                    )
+                    total = len(plan.collision_pairs)
+                    for i, (rel_path, record) in enumerate(plan.collision_pairs):
+                        if rel_path in md5_cache:
+                            md5 = md5_cache[rel_path]
+                        else:
+                            md5 = instance.compute_file_record_md5(rel_path)
+                            md5cache_file.write(f'{rel_path}\\{md5}\n')
+                        self._progress(i + 1, total)
+                        ids = self.db.query_file_record_ids_by_size_and_md5(record.size, md5)
+                        if ids:
+                            in_db_file.write(f'{rel_path}\n')
+                        else:
+                            not_in_db_file.write(f'{rel_path}\n')
+
         self._notify(f'在数据库中的文件记录已经写入：{in_db_path}')
         self._notify(f'不在数据库中的文件记录已经写入：{not_in_db_path}')
-        self._notify(f'已经计算的文件的md5值缓存在：{md5cache_path}')
 
-    def _batch_check_record_in_db(
-            self,
-            instance: RepositoryInstance,
-            records,
-            in_db_file,
-            not_in_db_file,
-            md5cache_file,
-            md5_cache: Dict[str, str],
-    ):
-        total = len(records)
-        for i, (path, record) in enumerate(records):
-            if path in md5_cache.keys():
-                md5 = md5_cache[path]
-            else:
-                md5 = instance.compute_file_record_md5(path)
-                md5cache_file.write(f'{path}\\{md5}\n')
-            self._progress(i + 1, total)
-            res = self.db.query_file_record_ids_by_size_and_md5(record.size, md5)
-            if len(res) > 0:
-                in_db_file.write(f'{path}\n')
-            else:
-                not_in_db_file.write(f'{path}\n')
+    def _read_md5_cache(self, md5cache_path: str) -> Dict[str, str]:
+        cache: Dict[str, str] = {}
+        if not exists(md5cache_path):
+            return cache
+        try:
+            with open(md5cache_path, 'r', encoding='utf8') as file:
+                for line in file:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    path, md5 = line.split('\\', 1)
+                    cache[path] = md5
+        except Exception as e:
+            raise RunTimeError(f'读取MD5缓存文件：{md5cache_path}失败，原因是{e}，请删除手动删除该文件')
+        return cache
 
     # ------------------------------------------------------------------
     # 管理目录与文件系统辅助

@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTableView,
     QToolBar,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -35,6 +36,7 @@ from backend.application import FileManagerApp, human_readable_size
 from error import ArgumentError, OperationError
 
 from .file_table_model import FileRecordTableModel
+from .qde_confirm_dialog import QdeConfirmDialog
 from .qde_result_dialog import QdeResultDialog
 from .qt_callbacks import GuiCallbacks
 from .redundant_dialog import RedundantDialog
@@ -150,9 +152,21 @@ class MainWindow(QMainWindow):
         add_action('刷新', self.refresh_tree)
         add_action('查重 (qrf)', self._action_qrf)
         add_action('检查目录 (qde)', self._action_qde)
-        add_action('导出 (dump_db)', self._action_dump_db)
-        add_action('恢复备份 (restore)', self._action_restore)
-        add_action('清空 (clear_db)', self._action_clear_db)
+
+        database_menu = QMenu('数据库', self)
+        for text, slot in [
+            ('导出 (dump_db)', self._action_dump_db),
+            ('恢复备份 (restore)', self._action_restore),
+            ('清空 (clear_db)', self._action_clear_db),
+        ]:
+            action = database_menu.addAction(text)
+            action.triggered.connect(slot)
+
+        database_button = QToolButton()
+        database_button.setText('数据库')
+        database_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        database_button.setMenu(database_menu)
+        toolbar.addWidget(database_button)
 
     # ------------------------------------------------------------------
     # 仓库树
@@ -251,13 +265,26 @@ class MainWindow(QMainWindow):
         in_db = os.path.join(base, 'fr_in_db.log')
         not_in_db = os.path.join(base, 'fr_not_in_db.log')
 
-        def task():
-            self.app.query_directory_file_records_existence(path, md5cache, in_db, not_in_db)
+        def plan_task():
+            return self.app.plan_directory_existence(path)
 
-        def done(_result):
-            QdeResultDialog(in_db, not_in_db, self).exec()
+        def on_plan(plan):
+            compute_md5 = False
+            if plan.collision_pairs:
+                dialog = QdeConfirmDialog(plan.collision_pairs, self)
+                compute_md5 = dialog.exec() == QDialog.DialogCode.Accepted
 
-        self._run_worker(task, done, '检查目录中')
+            def apply_task():
+                self.app.apply_directory_existence(
+                    plan, compute_md5, md5cache, in_db, not_in_db, path
+                )
+
+            def on_applied(_result):
+                QdeResultDialog(in_db, not_in_db, self).exec()
+
+            self._run_worker(apply_task, on_applied, '检查目录中')
+
+        self._run_worker(plan_task, on_plan, '扫描目录中')
 
     def _action_dump_db(self):
         out_dir = self._ask_dump_dir()

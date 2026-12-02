@@ -45,7 +45,7 @@ class CliTest(unittest.TestCase):
             os.path.join(self.root, 'md5.log'),
             os.path.join(self.root, 'in.log'),
             os.path.join(self.root, 'not.log'),
-        ]))
+        ], input_text='n\n'))
         self.assert_ok(run_cli(self.config, ['qrf']))
         self.assert_ok(run_cli(self.config, ['cm', 'inst1']))
 
