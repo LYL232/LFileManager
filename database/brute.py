@@ -310,7 +310,7 @@ class BruteDatabase(Database):
         self.logger('执行完毕')
 
     def dump_database(self, directory_path: str):
-        os.makedirs(directory_path, exist_ok=False)
+        os.makedirs(directory_path, exist_ok=True)
         for src, dst in zip(
                 _get_data_base_file_paths(self.main_database_path),
                 _get_data_base_file_paths(directory_path)

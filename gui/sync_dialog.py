@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMessageBox,
     QProgressDialog,
@@ -16,6 +17,13 @@ from PySide6.QtWidgets import (
 )
 
 from .workers import Worker
+
+
+class NoWheelComboBox(QComboBox):
+    """忽略滚轮事件的下拉框，避免浏览表格时误改动作选择。"""
+
+    def wheelEvent(self, event):
+        event.ignore()
 
 
 class SyncDialog(QDialog):
@@ -37,6 +45,7 @@ class SyncDialog(QDialog):
         self.instance_path = instance_path
         self.plan = None
         self._worker = None
+        self._progress_dialog = None
         self.setWindowTitle(f'同步 - {repository_name}/{instance_name}')
         self.resize(860, 520)
 
@@ -47,6 +56,23 @@ class SyncDialog(QDialog):
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(['勾选', '类型', '路径', '动作'])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        longest_action = max([
+            self.ACTION_INSERT_MD5,
+            self.ACTION_INSERT_PLAIN,
+            self.ACTION_DELETE_LOCAL,
+            self.ACTION_DELETE_DB,
+            self.ACTION_COPY_FROM_OTHER,
+            self.ACTION_UPDATE_MD5,
+            self.ACTION_UPDATE_PLAIN,
+        ], key=len)
+        self.table.setColumnWidth(
+            3, self.table.fontMetrics().horizontalAdvance(longest_action) + 48
+        )
         layout.addWidget(self.table)
 
         buttons = QWidget()
@@ -91,14 +117,14 @@ class SyncDialog(QDialog):
     def _populate(self, plan):
         self.table.setRowCount(0)
         self._add_rows('新增', sorted(plan.local_only), [
-            self.ACTION_INSERT_MD5, self.ACTION_INSERT_PLAIN, self.ACTION_DELETE_LOCAL,
-        ], default=self.ACTION_INSERT_MD5)
+            self.ACTION_INSERT_PLAIN, self.ACTION_INSERT_MD5, self.ACTION_DELETE_LOCAL,
+        ], default=self.ACTION_INSERT_PLAIN)
         self._add_rows('删除', sorted(plan.db_only), [
             self.ACTION_DELETE_DB, self.ACTION_COPY_FROM_OTHER,
         ], default=self.ACTION_DELETE_DB)
         self._add_rows('修改', sorted(plan.conflict), [
-            self.ACTION_UPDATE_MD5, self.ACTION_UPDATE_PLAIN, self.ACTION_DELETE_LOCAL,
-        ], default=self.ACTION_UPDATE_MD5)
+            self.ACTION_UPDATE_PLAIN, self.ACTION_UPDATE_MD5, self.ACTION_DELETE_LOCAL,
+        ], default=self.ACTION_UPDATE_PLAIN)
 
     def _add_rows(self, kind, paths, actions, default):
         for path in paths:
@@ -112,7 +138,7 @@ class SyncDialog(QDialog):
             path_item = QTableWidgetItem(path)
             path_item.setData(Qt.ItemDataRole.UserRole, path)
             self.table.setItem(row, 2, path_item)
-            combo = QComboBox()
+            combo = NoWheelComboBox()
             combo.addItems(actions)
             combo.setCurrentText(default)
             self.table.setCellWidget(row, 3, combo)
@@ -174,40 +200,51 @@ class SyncDialog(QDialog):
 
         self.execute_button.setEnabled(False)
         self.app.callbacks.cancelled = False
-        progress = QProgressDialog('正在同步...', '取消', 0, 100, self)
-        progress.setWindowModality(Qt.WindowModality.WindowModal)
-        progress.setAutoClose(False)
-        progress.setAutoReset(False)
-        progress.setMinimumDuration(0)
+        self._progress_dialog = QProgressDialog('正在同步...', '取消', 0, 100, self)
+        self._progress_dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        self._progress_dialog.setAutoClose(False)
+        self._progress_dialog.setAutoReset(False)
+        self._progress_dialog.setMinimumDuration(0)
 
-        def on_progress(done, total_):
-            if total_ > 0:
-                progress.setMaximum(total_)
-                progress.setValue(done)
-            progress.setLabelText(f'{done}/{total_}')
-
-        self.app.callbacks.progress_changed.connect(on_progress)
-        progress.canceled.connect(lambda: setattr(self.app.callbacks, 'cancelled', True))
+        self.app.callbacks.progress_changed.connect(self._on_sync_progress)
+        self._progress_dialog.canceled.connect(
+            lambda: setattr(self.app.callbacks, 'cancelled', True)
+        )
 
         worker = Worker(lambda: self._apply(selected))
-
-        def done(summary):
-            self.app.callbacks.progress_changed.disconnect(on_progress)
-            progress.close()
-            QMessageBox.information(self, '完成', summary)
-            self.accept()
-
-        def failed(message):
-            self.app.callbacks.progress_changed.disconnect(on_progress)
-            progress.close()
-            QMessageBox.critical(self, '错误', message)
-            self.execute_button.setEnabled(True)
-
-        worker.finished.connect(done)
-        worker.failed.connect(failed)
+        worker.finished.connect(self._on_sync_done)
+        worker.failed.connect(self._on_sync_failed)
         self._worker = worker
-        progress.show()
+        self._progress_dialog.show()
         worker.start()
+
+    def _on_sync_progress(self, done, total):
+        if total > 0:
+            self._progress_dialog.setMaximum(total)
+            self._progress_dialog.setValue(done)
+        self._progress_dialog.setLabelText(f'{done}/{total}')
+
+    def _on_sync_done(self, result):
+        self.app.callbacks.progress_changed.disconnect(self._on_sync_progress)
+        self._progress_dialog.close()
+        self._progress_dialog = None
+        summary, empty_dirs = result
+        if empty_dirs:
+            lines = '\n'.join(empty_dirs)
+            if QMessageBox.question(
+                    self, '删除空目录', f'检测到以下空目录：\n{lines}\n\n是否删除？'
+            ) == QMessageBox.StandardButton.Yes:
+                removed = self.app.remove_empty_dirs(empty_dirs)
+                summary += f'\n删除空目录 {removed} 个'
+        QMessageBox.information(self, '完成', summary)
+        self.accept()
+
+    def _on_sync_failed(self, message):
+        self.app.callbacks.progress_changed.disconnect(self._on_sync_progress)
+        self._progress_dialog.close()
+        self._progress_dialog = None
+        QMessageBox.critical(self, '错误', message)
+        self.execute_button.setEnabled(True)
 
     def _apply(self, selected):
         plan = self.plan
@@ -251,10 +288,10 @@ class SyncDialog(QDialog):
         if selected['delete_local']:
             deleted = self.app.delete_local_files(plan.instance_path, selected['delete_local'])
             summary.append(f'删除本地文件 {deleted} 个')
-            removed_dirs = self.app.remove_empty_dirs(plan.instance_path)
-            summary.append(f'删除空目录 {removed_dirs} 个')
 
-        return '\n'.join(summary) if summary else '没有需要执行的动作'
+        empty_dirs = self.app.find_empty_dirs(plan.instance_path)
+        summary_text = '\n'.join(summary) if summary else '没有需要执行的动作'
+        return summary_text, empty_dirs
 
     def _prepare_update_records(self, paths):
         records = []

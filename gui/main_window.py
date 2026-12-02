@@ -5,10 +5,16 @@ import os
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
+    QFormLayout,
+    QHeaderView,
     QHBoxLayout,
     QInputDialog,
+    QLabel,
     QLineEdit,
     QMainWindow,
     QMenu,
@@ -16,8 +22,7 @@ from PySide6.QtWidgets import (
     QProgressDialog,
     QPushButton,
     QSplitter,
-    QTableWidget,
-    QTableWidgetItem,
+    QTableView,
     QToolBar,
     QTreeWidget,
     QTreeWidgetItem,
@@ -29,6 +34,8 @@ from backend import load_database_config, open_database, resolve_database_config
 from backend.application import FileManagerApp, human_readable_size
 from error import ArgumentError, OperationError
 
+from .file_table_model import FileRecordTableModel
+from .qde_result_dialog import QdeResultDialog
 from .qt_callbacks import GuiCallbacks
 from .redundant_dialog import RedundantDialog
 from .sync_dialog import SyncDialog
@@ -52,6 +59,7 @@ class MainWindow(QMainWindow):
 
         self._progress_dialog = None
         self._worker = None
+        self._worker_on_done = None
         self._build_ui()
         self.refresh_tree()
         self._update_status()
@@ -63,10 +71,29 @@ class MainWindow(QMainWindow):
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabel('仓库 / 实例')
+        self.tree.setHeaderHidden(True)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._show_tree_menu)
         self.tree.currentItemChanged.connect(self._on_tree_selection)
+
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+
+        tree_header = QWidget()
+        tree_header_layout = QHBoxLayout(tree_header)
+        tree_header_layout.setContentsMargins(0, 0, 0, 0)
+        tree_header_layout.addWidget(QLabel('仓库 / 实例'))
+        tree_header_layout.addStretch(1)
+        new_repo_button = QPushButton('新建仓库')
+        new_repo_button.clicked.connect(self._action_mkrepo)
+        new_instance_button = QPushButton('登记实例')
+        new_instance_button.clicked.connect(self._action_mkins)
+        tree_header_layout.addWidget(new_repo_button)
+        tree_header_layout.addWidget(new_instance_button)
+
+        left_layout.addWidget(tree_header)
+        left_layout.addWidget(self.tree)
 
         right = QWidget()
         right_layout = QVBoxLayout(right)
@@ -76,21 +103,31 @@ class MainWindow(QMainWindow):
         self.search_kind.addItems(['文件名 (fin)', '后缀 (fis)'])
         self.search_button = QPushButton('搜索')
         self.search_button.clicked.connect(self._on_search)
+        self.search_reset_button = QPushButton('重置')
+        self.search_reset_button.clicked.connect(self._on_search_reset)
         search_bar = QWidget()
         search_layout_row = QHBoxLayout(search_bar)
         search_layout_row.addWidget(self.search_input)
         search_layout_row.addWidget(self.search_kind)
         search_layout_row.addWidget(self.search_button)
+        search_layout_row.addWidget(self.search_reset_button)
 
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(['相对路径', '大小', '修改时间', 'MD5 已计算'])
-        self.table.horizontalHeader().setStretchLastSection(False)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table_model = FileRecordTableModel(self.db, self)
+        self.table = QTableView()
+        self.table.setModel(self.table_model)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
 
+        self.repo_info_label = QLabel('未选择仓库')
+        right_layout.addWidget(self.repo_info_label)
         right_layout.addWidget(search_bar)
         right_layout.addWidget(self.table)
 
-        splitter.addWidget(self.tree)
+        splitter.addWidget(left)
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 3)
@@ -111,11 +148,10 @@ class MainWindow(QMainWindow):
             return action
 
         add_action('刷新', self.refresh_tree)
-        add_action('文件记录 (fr)', self._action_fr)
-        add_action('总大小 (size)', self._action_size)
         add_action('查重 (qrf)', self._action_qrf)
         add_action('检查目录 (qde)', self._action_qde)
         add_action('导出 (dump_db)', self._action_dump_db)
+        add_action('恢复备份 (restore)', self._action_restore)
         add_action('清空 (clear_db)', self._action_clear_db)
 
     # ------------------------------------------------------------------
@@ -143,6 +179,9 @@ class MainWindow(QMainWindow):
 
         if selected_repo or selected_instance:
             self._reselect(selected_repo, selected_instance)
+        if self.tree.currentItem() is None:
+            self.table_model.set_records([])
+        self._update_repo_info(self._current_selection()[0])
         self._update_status()
 
     def _current_selection(self):
@@ -169,54 +208,35 @@ class MainWindow(QMainWindow):
 
     def _on_tree_selection(self, current, previous):
         if current is None:
-            self.table.setRowCount(0)
+            self.table_model.set_records([])
+            self._update_repo_info()
             return
         repository_name = current.text(0) if current.parent() is None else current.parent().text(0)
-        self._load_records(self.app.repository_file_records(repository_name))
+        records = self.app.repository_file_records(repository_name)
+        self._load_records(records)
+        self._update_repo_info(repository_name, records)
 
     def _load_records(self, records):
-        self.table.setRowCount(0)
-        for record in records:
-            row = self.table.rowCount()
-            self.table.insertRow(row)
-            path = self.db.query_file_record_path(record)[1:]
-            md5_text = '是' if record.md5 != record.EMPTY_MD5 else '否'
-            values = [
-                path,
-                human_readable_size(record.size),
-                record.modified_date,
-                md5_text,
-            ]
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(str(value))
-                item.setData(Qt.ItemDataRole.UserRole, path)
-                self.table.setItem(row, column, item)
+        self.table_model.set_records(records)
+
+    def _update_repo_info(self, repository_name=None, records=None):
+        if not repository_name:
+            self.repo_info_label.setText('未选择仓库')
+            return
+        try:
+            repository = self.app.db.find_repository(repository_name)
+            if records is None:
+                records = self.app.repository_file_records(repository_name)
+            size = human_readable_size(sum(record.size for record in records))
+            self.repo_info_label.setText(
+                f'仓库：{repository.name}　描述：{repository.desc}　总大小：{size}'
+            )
+        except Exception:
+            self.repo_info_label.setText(f'仓库：{repository_name}')
 
     # ------------------------------------------------------------------
     # 工具栏动作
     # ------------------------------------------------------------------
-    def _action_fr(self):
-        repository_name, _ = self._current_selection()
-        if repository_name is None:
-            QMessageBox.information(self, '提示', '请先在左侧选择一个仓库或实例')
-            return
-        try:
-            self._load_records(self.app.repository_file_records(repository_name))
-        except Exception as e:
-            self._show_error(e)
-
-    def _action_size(self):
-        repository_name, _ = self._current_selection()
-        if repository_name is None:
-            QMessageBox.information(self, '提示', '请先在左侧选择一个仓库或实例')
-            return
-        try:
-            size = self.app.query_size(repository_name)
-            self.statusBar().showMessage(f'{repository_name} 总大小：{size}')
-            QMessageBox.information(self, '总大小', f'{repository_name}：{size}')
-        except Exception as e:
-            self._show_error(e)
-
     def _action_qrf(self):
         dialog = RedundantDialog(self.app, self)
         dialog.exec()
@@ -233,26 +253,67 @@ class MainWindow(QMainWindow):
 
         def task():
             self.app.query_directory_file_records_existence(path, md5cache, in_db, not_in_db)
-            return in_db, not_in_db, md5cache
 
-        def done(result):
-            in_db, not_in_db, md5cache = result
-            QMessageBox.information(
-                self, '检查完成',
-                f'在数据库中的记录：{in_db}\n不在数据库中的记录：{not_in_db}\nMD5 缓存：{md5cache}'
-            )
+        def done(_result):
+            QdeResultDialog(in_db, not_in_db, self).exec()
 
         self._run_worker(task, done, '检查目录中')
 
     def _action_dump_db(self):
-        out_dir = QFileDialog.getExistingDirectory(self, '选择导出目录（必须为空目录）')
+        out_dir = self._ask_dump_dir()
         if not out_dir:
             return
         if os.path.exists(out_dir) and os.listdir(out_dir):
-            QMessageBox.warning(self, '提示', '导出目录必须为空')
+            QMessageBox.warning(self, '提示', '导出目录必须为空或不存在')
             return
         try:
             self.app.dump_database(out_dir)
+            QMessageBox.information(self, '完成', f'数据已写入 {out_dir}')
+        except Exception as e:
+            self._show_error(e)
+
+    def _ask_dump_dir(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle('导出数据')
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel('导出目录：输入一个尚不存在的路径，或选择一个空目录。'))
+
+        path_edit = QLineEdit()
+        layout.addWidget(path_edit)
+
+        browse_button = QPushButton('浏览...')
+
+        def browse():
+            selected = QFileDialog.getExistingDirectory(dialog, '选择导出目录（必须是空目录）')
+            if selected:
+                path_edit.setText(selected)
+
+        browse_button.clicked.connect(browse)
+        layout.addWidget(browse_button)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return path_edit.text().strip()
+
+    def _action_restore(self):
+        dump_dir = QFileDialog.getExistingDirectory(self, '选择备份目录')
+        if not dump_dir:
+            return
+        if QMessageBox.question(
+                self, '恢复备份', f'将从 {dump_dir} 恢复数据库，当前数据将被覆盖，是否继续？'
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.app.initialize_database(dump_dir)
+            QMessageBox.information(self, '完成', '恢复完成')
+            self.refresh_tree()
         except Exception as e:
             self._show_error(e)
 
@@ -298,6 +359,18 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self._show_error(e)
 
+    def _on_search_reset(self):
+        self.search_input.clear()
+        self.search_kind.setCurrentIndex(0)
+        repository_name, _ = self._current_selection()
+        if repository_name is None:
+            self.table_model.set_records([])
+            return
+        try:
+            self._load_records(self.app.repository_file_records(repository_name))
+        except Exception as e:
+            self._show_error(e)
+
     # ------------------------------------------------------------------
     # 右键菜单
     # ------------------------------------------------------------------
@@ -317,17 +390,40 @@ class MainWindow(QMainWindow):
         menu.exec(self.tree.viewport().mapToGlobal(position))
 
     def _action_mkrepo(self):
-        name, ok = QInputDialog.getText(self, '新建仓库', '仓库名：')
-        if not ok or not name.strip():
+        info = self._ask_repository_info()
+        if info is None:
             return
-        desc, ok = QInputDialog.getText(self, '新建仓库', '仓库描述：')
-        if not ok:
+        name, desc = info
+        if not name:
             return
         try:
-            self.app.create_repository(name.strip(), desc)
+            self.app.create_repository(name, desc)
             self.refresh_tree()
         except Exception as e:
             self._show_error(e)
+
+    def _ask_repository_info(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle('新建仓库')
+        layout = QVBoxLayout(dialog)
+
+        form = QFormLayout()
+        name_edit = QLineEdit()
+        desc_edit = QLineEdit()
+        form.addRow('仓库名：', name_edit)
+        form.addRow('仓库描述：', desc_edit)
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return name_edit.text().strip(), desc_edit.text().strip()
 
     def _action_mkins(self):
         path = QFileDialog.getExistingDirectory(self, '选择要登记的目录')
@@ -337,19 +433,43 @@ class MainWindow(QMainWindow):
         if not repository_names:
             QMessageBox.information(self, '提示', '请先创建一个仓库')
             return
-        repository_name, ok = QInputDialog.getItem(
-            self, '登记实例', '选择仓库：', repository_names, 0, False
-        )
-        if not ok:
+        info = self._ask_instance_info(repository_names, path)
+        if info is None:
             return
-        instance_name, ok = QInputDialog.getText(self, '登记实例', '实例名：')
-        if not ok or not instance_name.strip():
+        repository_name, instance_name = info
+        if not instance_name:
             return
         try:
-            self.app.create_repository_instance(path, repository_name, instance_name.strip())
+            self.app.create_repository_instance(path, repository_name, instance_name)
             self.refresh_tree()
         except Exception as e:
             self._show_error(e)
+
+    def _ask_instance_info(self, repository_names, path):
+        dialog = QDialog(self)
+        dialog.setWindowTitle('登记实例')
+        layout = QVBoxLayout(dialog)
+
+        layout.addWidget(QLabel(f'目录：{os.path.abspath(path)}'))
+
+        form = QFormLayout()
+        repo_combo = QComboBox()
+        repo_combo.addItems(repository_names)
+        instance_edit = QLineEdit()
+        form.addRow('仓库：', repo_combo)
+        form.addRow('实例名：', instance_edit)
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return repo_combo.currentText(), instance_edit.text().strip()
 
     def _action_sync(self):
         repository_name, instance_name = self._current_selection()
@@ -411,25 +531,28 @@ class MainWindow(QMainWindow):
         self._progress_dialog.setAutoReset(False)
         self._progress_dialog.canceled.connect(lambda: setattr(self.callbacks, 'cancelled', True))
 
+        self._worker_on_done = on_done
         worker = Worker(fn)
-
-        def done(result):
-            self._progress_dialog.close()
-            self._progress_dialog = None
-            if on_done is not None:
-                on_done(result)
-
-        def failed(message):
-            self._progress_dialog.close()
-            self._progress_dialog = None
-            self._show_error_message(message)
-
-        worker.finished.connect(done)
-        worker.failed.connect(failed)
+        worker.finished.connect(self._on_worker_finished)
+        worker.failed.connect(self._on_worker_failed)
         self._worker = worker
         self._progress_dialog.setValue(0)
         self._progress_dialog.show()
         worker.start()
+
+    def _on_worker_finished(self, result):
+        self._progress_dialog.close()
+        self._progress_dialog = None
+        on_done = self._worker_on_done
+        self._worker_on_done = None
+        if on_done is not None:
+            on_done(result)
+
+    def _on_worker_failed(self, message):
+        self._progress_dialog.close()
+        self._progress_dialog = None
+        self._worker_on_done = None
+        self._show_error_message(message)
 
     def _on_progress(self, done, total):
         if self._progress_dialog is None:

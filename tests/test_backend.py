@@ -1,6 +1,8 @@
-import unittest
+import contextlib
+import io
 import os
 import tempfile
+import unittest
 
 from backend import classify_by_size_and_md5, compute_sync_diff
 from backend.application import FileManagerApp
@@ -52,13 +54,21 @@ class ApplicationTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.db_root = os.path.join(self.tmp.name, 'db')
         self.db = BruteDatabase(self.db_root, logger=lambda msg: None)
-        self.db.initialize_database()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.db.initialize_database()
         self.app = FileManagerApp(self.db)
 
     def test_create_repository_persists(self):
         self.app.create_repository('repo1', 'desc-one')
         reloaded = BruteDatabase(self.db_root, logger=lambda msg: None)
         self.assertEqual([repo.name for repo in reloaded.repositories()], ['repo1'])
+
+    def test_dump_into_existing_empty_dir(self):
+        self.app.create_repository('repo1', 'desc-one')
+        dump_dir = os.path.join(self.tmp.name, 'dump')
+        os.makedirs(dump_dir)
+        self.app.dump_database(dump_dir)
+        self.assertTrue(os.path.exists(os.path.join(dump_dir, 'repositories.jsonl')))
 
     def test_safe_delete_file_records_classification(self):
         self.app.create_repository('repo1', 'desc-one')
@@ -104,6 +114,33 @@ class ApplicationTest(unittest.TestCase):
         paths = {self.db.file_record_path(record)
                  for record in self.db.repository_file_records('repo1')}
         self.assertEqual(paths, {'a.txt'})
+
+
+class EmptyDirsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db_root = os.path.join(self.tmp.name, 'db')
+        self.db = BruteDatabase(self.db_root, logger=lambda msg: None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.db.initialize_database()
+        self.app = FileManagerApp(self.db)
+        self.base = os.path.join(self.tmp.name, 'instance')
+        os.makedirs(os.path.join(self.base, 'a', 'b'))
+        os.makedirs(os.path.join(self.base, '.lyl232fm'))
+        with open(os.path.join(self.base, '.lyl232fm', 'info'), 'w', encoding='utf-8') as file:
+            file.write('{}')
+        with open(os.path.join(self.base, 'keep.txt'), 'w', encoding='utf-8') as file:
+            file.write('x')
+
+    def test_find_and_remove_empty_dirs(self):
+        empty = self.app.find_empty_dirs(self.base)
+        self.assertIn(os.path.join(self.base, 'a', 'b'), empty)
+        self.assertIn(os.path.join(self.base, 'a'), empty)
+        self.assertEqual(self.app.remove_empty_dirs(empty), 2)
+        self.assertFalse(os.path.exists(os.path.join(self.base, 'a')))
+        self.assertTrue(os.path.exists(os.path.join(self.base, 'keep.txt')))
+        self.assertTrue(os.path.exists(os.path.join(self.base, '.lyl232fm')))
 
 
 if __name__ == '__main__':

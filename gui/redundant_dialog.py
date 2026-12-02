@@ -3,6 +3,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
+    QHeaderView,
     QHBoxLayout,
     QMessageBox,
     QProgressDialog,
@@ -26,6 +27,7 @@ class RedundantDialog(QDialog):
         super().__init__(parent)
         self.app = app
         self._worker = None
+        self._progress_dialog = None
         self._records_by_id = {}
         self.setWindowTitle('查重去重 (qrf)')
         self.resize(900, 560)
@@ -39,6 +41,9 @@ class RedundantDialog(QDialog):
         self.size_table = QTableWidget(0, 2)
         self.size_table.setHorizontalHeaderLabels(['大小', '路径'])
         self.size_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        size_header = self.size_table.horizontalHeader()
+        size_header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        size_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.size_layout.addWidget(self.size_table)
         size_buttons = QWidget()
         size_buttons_layout = QHBoxLayout(size_buttons)
@@ -54,6 +59,11 @@ class RedundantDialog(QDialog):
         self.md5_table = QTableWidget(0, 4)
         self.md5_table.setHorizontalHeaderLabels(['勾选删除', '大小', 'MD5', '路径'])
         self.md5_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        md5_header = self.md5_table.horizontalHeader()
+        md5_header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        md5_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        md5_header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        md5_header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.md5_layout.addWidget(self.md5_table)
         md5_buttons = QWidget()
         md5_buttons_layout = QHBoxLayout(md5_buttons)
@@ -128,41 +138,44 @@ class RedundantDialog(QDialog):
             return
 
         self.app.callbacks.cancelled = False
-        progress = QProgressDialog('正在计算 MD5...', '取消', 0, 100, self)
-        progress.setWindowModality(Qt.WindowModality.WindowModal)
-        progress.setAutoClose(False)
-        progress.setAutoReset(False)
+        self._progress_dialog = QProgressDialog('正在计算 MD5...', '取消', 0, 100, self)
+        self._progress_dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        self._progress_dialog.setAutoClose(False)
+        self._progress_dialog.setAutoReset(False)
 
-        def on_progress(done, total):
-            if total > 0:
-                progress.setMaximum(total)
-                progress.setValue(done)
-            progress.setLabelText(f'{done}/{total}')
-
-        self.app.callbacks.progress_changed.connect(on_progress)
-        progress.canceled.connect(lambda: setattr(self.app.callbacks, 'cancelled', True))
+        self.app.callbacks.progress_changed.connect(self._on_compute_progress)
+        self._progress_dialog.canceled.connect(
+            lambda: setattr(self.app.callbacks, 'cancelled', True)
+        )
         worker = Worker(lambda: self.app.compute_md5_for_file_records(records))
-
-        def done(result):
-            self.app.callbacks.progress_changed.disconnect(on_progress)
-            progress.close()
-            found, not_found = result
-            QMessageBox.information(
-                self, '完成',
-                f'已计算 {found} 条 MD5；{len(not_found)} 条无法找到物理实例'
-            )
-            self.refresh()
-
-        def failed(message):
-            self.app.callbacks.progress_changed.disconnect(on_progress)
-            progress.close()
-            QMessageBox.critical(self, '错误', message)
-
-        worker.finished.connect(done)
-        worker.failed.connect(failed)
+        worker.finished.connect(self._on_compute_done)
+        worker.failed.connect(self._on_compute_failed)
         self._worker = worker
-        progress.show()
+        self._progress_dialog.show()
         worker.start()
+
+    def _on_compute_progress(self, done, total):
+        if total > 0:
+            self._progress_dialog.setMaximum(total)
+            self._progress_dialog.setValue(done)
+        self._progress_dialog.setLabelText(f'{done}/{total}')
+
+    def _on_compute_done(self, result):
+        self.app.callbacks.progress_changed.disconnect(self._on_compute_progress)
+        self._progress_dialog.close()
+        self._progress_dialog = None
+        found, not_found = result
+        QMessageBox.information(
+            self, '完成',
+            f'已计算 {found} 条 MD5；{len(not_found)} 条无法找到物理实例'
+        )
+        self.refresh()
+
+    def _on_compute_failed(self, message):
+        self.app.callbacks.progress_changed.disconnect(self._on_compute_progress)
+        self._progress_dialog.close()
+        self._progress_dialog = None
+        QMessageBox.critical(self, '错误', message)
 
     def _delete_checked(self):
         records = []

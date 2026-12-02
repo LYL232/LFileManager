@@ -316,7 +316,7 @@ class FileManagerApp:
         self._notify('恢复完成')
 
     def dump_database(self, out_dir: str):
-        if exists(out_dir):
+        if exists(out_dir) and os.listdir(out_dir):
             raise OperationError(f'输出目录{out_dir}必须为空。')
         self.db.dump_database(out_dir)
         self._notify(f'数据已写入{out_dir}')
@@ -521,19 +521,37 @@ class FileManagerApp:
             self._progress(i + 1, len(items))
         return len(items), not_found_paths
 
-    def remove_empty_dirs(self, path: str) -> int:
+    def find_empty_dirs(self, path: str) -> List[str]:
+        """返回 path 下所有（或删空后将成为）空目录，从深到浅排列，跳过 .lyl232fm。"""
+        result: List[str] = []
+
+        def collect(dir_path: str) -> bool:
+            entries = [name for name in os.listdir(dir_path) if name != '.lyl232fm']
+            empty = True
+            for name in entries:
+                full = join(dir_path, name)
+                if isdir(full):
+                    if collect(full):
+                        result.append(full)
+                    else:
+                        empty = False
+                else:
+                    empty = False
+            return empty
+
+        collect(path)
+        return result
+
+    def remove_empty_dirs(self, dir_paths: Iterable[str]) -> int:
+        """删除给定的空目录，返回实际删除的数量。"""
         removed = 0
-        for root, dirs, _files in os.walk(path, topdown=False):
-            for name in dirs:
-                if name == '.lyl232fm':
-                    continue
-                dir_path = join(root, name)
-                try:
-                    if not os.listdir(dir_path):
-                        os.rmdir(dir_path)
-                        removed += 1
-                except OSError:
-                    pass
+        for dir_path in dir_paths:
+            try:
+                if isdir(dir_path) and not os.listdir(dir_path):
+                    os.rmdir(dir_path)
+                    removed += 1
+            except OSError:
+                pass
         return removed
 
     def _sync_repository_instance(self, repository_instance: RepositoryInstance, path: str):

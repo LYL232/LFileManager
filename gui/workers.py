@@ -17,6 +17,8 @@ class Worker(QObject):
         self._thread.started.connect(self._run)
         self.finished.connect(self._thread.quit)
         self.failed.connect(self._thread.quit)
+        self._thread.finished.connect(self.deleteLater)
+        self._thread.finished.connect(self._thread.deleteLater)
 
     def start(self):
         self._thread.start()

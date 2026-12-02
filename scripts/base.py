@@ -1,16 +1,13 @@
 from abc import abstractmethod, ABCMeta
-from typing import Union, List, Dict, Tuple, Set, Callable, Iterable
-import json
-from json.decoder import JSONDecodeError
-import os
-from os.path import join, dirname, exists, isdir, abspath, samefile
+from typing import Union, List, Dict, Tuple, Callable, Iterable
+from os.path import exists
 from tqdm import tqdm
 
 from database import Database
 from backend import load_database_config, open_database
 from backend.application import FileManagerApp, Option, human_readable_size as _human_readable_size
-from error import ArgumentError, CodingError, RunTimeError, OperationError
-from base import FileRecord, RepositoryInstance, Repository
+from error import ArgumentError, CodingError, OperationError
+from base import FileRecord
 
 
 def _normalize_input(text: str) -> str:
@@ -50,17 +47,6 @@ class BaseScript(metaclass=ABCMeta):
         pass
 
     @staticmethod
-    def _load_instance_info(lyl232fm_dir) -> dict:
-        """
-        加载管理目录里的信息
-        :param lyl232fm_dir: 管理的目录的.lyl232fm路径
-        :return: 信息字典
-        """
-        info_file = join(lyl232fm_dir, 'info')
-        with open(info_file, 'r', encoding='utf8') as file:
-            return json.load(file)
-
-    @staticmethod
     def input_query(prompt: str):
         inputs = _normalize_input(input(f'{prompt}\n输入"yes"，"y"，"是"确认执行该动作，其他输入将被视为不执行：'))
         return inputs in ('y', 'yes', '是')
@@ -68,145 +54,6 @@ class BaseScript(metaclass=ABCMeta):
     @staticmethod
     def human_readable_size(byte_size: int) -> str:
         return _human_readable_size(byte_size)
-
-    @staticmethod
-    def read_csv(path: str, ignore_header: bool = False) -> List[tuple]:
-        """
-        :param path: 路径
-        :param ignore_header: 是否忽略表头
-        :return: 读取出的数据元组列表
-        """
-        with open(path, 'r', encoding='utf8') as file:
-            res = []
-            while True:
-                line = file.readline()
-                if len(line) == 0:
-                    break
-                if ignore_header:
-                    ignore_header = False
-                    continue
-                line = line.strip()
-                if len(line) == 0:
-                    continue
-                # 改用反斜杠，因为不会出现在数据库里而逗号会
-                res.append(line.split('\\'))
-        return res
-
-    @staticmethod
-    def write_csv(path: str, data: List[tuple], headers: List[str] | None = None) -> None:
-        """
-        :param path: 路径
-        :param data: 数据
-        :param headers: 表头
-        :return: None
-        """
-        headers = headers or []
-        with open(path, 'w', encoding='utf8') as file:
-            if len(headers) > 0:
-                # 使用反斜杠，因为不会出现在数据库里，而逗号会
-                file.write('\\'.join(headers) + '\n')
-            for each in data:
-                if len(each) != len(headers):
-                    raise CodingError(f'写入csv时列数不一致：{len(each)} != {len(headers)}')
-                # 使用反斜杠，因为不会出现在数据库里，而逗号会
-                file.write('\\'.join([str(item) for item in each]) + '\n')
-
-    @staticmethod
-    def _write_repository_instance_info(dir_path, repository_name: str, instance_name: str):
-        """
-        向管理目录.lyl232fm写入管理信息
-        :param dir_path: 管理的目录的路径
-        :param repository_name: 目录名称
-        :param instance_name: 实例名称
-        :return: None
-        """
-        fm_dir = join(dir_path, '.lyl232fm')
-        try:
-            os.makedirs(fm_dir, exist_ok=True)
-            with open(join(fm_dir, 'info'), 'w', encoding='utf8') as file:
-                json.dump({
-                    'repository': repository_name,
-                    'instance_name': instance_name
-                }, file, ensure_ascii=False, indent=2)
-        except Exception as e:
-            raise RunTimeError(f'创建本程序管理目录：{fm_dir}出错，具体异常为：\n{e}')
-
-    @classmethod
-    def remove_single_file(cls, path: str) -> bool:
-        """
-        删除单个文件，并检查父目录是否为空，如果为空则询问是否删除
-        :param path: 需要删除的文件目录
-        :return: 是否删除了文件
-        """
-        if not cls.input_query(f'将删除：{path}，是否继续？'):
-            return False
-        os.remove(path)
-        dir_path = dirname(path)
-        while exists(dir_path) and len(os.listdir(dir_path)) == 0:
-            if not cls.input_query(f'将删除空目录{dir_path}，是否继续？'):
-                break
-            os.rmdir(dir_path)
-            dir_path = dirname(dir_path)
-        return True
-
-    @classmethod
-    def check_empty_dir(cls, path: str) -> bool:
-        """
-        检测路径下是否存在空目录
-        :param path: 路径
-        :return: 返回检测路径下是否存在空目录
-        """
-        if not isdir(path):
-            return False
-        if len(os.listdir(path)) == 0:
-            return True
-        for each in os.listdir(path):
-            file = join(path, each)
-            if isdir(file):
-                if cls.check_empty_dir(file):
-                    return True
-        return False
-
-    @classmethod
-    def remove_empty_dir(cls, path: str) -> bool:
-        """
-        检测路径下的空目录并询问是否删除
-        :param path: 路径
-        :return: 返回这个路径是否是空目录
-        """
-        if not exists(path):
-            return False
-        if len(os.listdir(path)) == 0:
-            return True
-        res = True
-        for each in os.listdir(path):
-            file = join(path, each)
-            if isdir(file):
-                if cls.remove_empty_dir(file):
-                    if cls.input_query(f'将删除{file}，是否继续？'):
-                        if len(os.listdir(file)) != 0:
-                            raise CodingError('要删除的必须是空目录')
-                        os.rmdir(file)
-                    else:
-                        res = False
-                else:
-                    res = False
-            else:
-                res = False
-        return res
-
-    @classmethod
-    def cmd_ls(cls, cmd: str, outputs: Iterable[str]):
-        """
-        ls命令的处理：询问将字符串列表输出到命令行还是指定文件中
-        :param cmd 命令
-        :param outputs: 待输出的命令
-        :return: None
-        """
-        cmds = cmd.split(' ')
-        if len(cmds) > 2:
-            raise OperationError(f'ls命令只能接受一个参数，但是却收到了多个参数：{cmds[1:]}')
-        cls.write_or_output_lines_to_file(outputs, cmds[1] if len(cmds) == 2 else None)
 
     @staticmethod
     def write_or_output_lines_to_file(lines: Iterable[str], path: str | None = None):
@@ -230,27 +77,6 @@ class BaseScript(metaclass=ABCMeta):
         except Exception as e:
             raise OperationError(f'无法写入文件：{path}，原因是：{e}')
 
-    @staticmethod
-    def _find_maintain_directory(path: str) -> Union[str, None]:
-        """
-        从一个路径开始往上查找.lyl232fm目录
-        :param path: 路径
-        :return: 如果找到一个父目录有.lyl232fm则返回该路径，否则返回None
-        """
-        current_path = abspath(path)
-        while len(current_path) > 0 and exists(current_path):
-            fm_dir = join(current_path, '.lyl232fm')
-            if exists(fm_dir):
-                return fm_dir
-            next_path = dirname(current_path)
-            if next_path == current_path:
-                return None
-            current_path = next_path
-        return None
-
-
-
-
 class DataBaseScript(BaseScript, metaclass=ABCMeta):
     def __init__(self, database_config: Union[str, dict], *args, database: Database | None = None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -259,14 +85,6 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
             raise CodingError('database_config 配置必须是字典')
         self.database_config = database_config
         self._db = database
-
-    def init_db_if_needed(self):
-        """
-        在需要的时候初始化数据库
-        :return:
-        """
-        if not self.db.is_initialized():
-            self.db.initialize_database()
 
     @property
     def db(self) -> Database:
@@ -286,32 +104,6 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.db.close()
-
-    def transaction(self, func: Callable, *args, **kwargs):
-        transaction = self.db.begin_transaction()
-        try:
-            res = func(*args, **kwargs)
-            transaction.commit()
-            return res
-        except Exception as e:
-            transaction.rollback()
-            raise e
-
-    def get_repository_by_name_or_local(self, name: str | None = None) -> Repository:
-        """
-        通过输入的name参数或者本地的.lyl232fm文件夹里的信息获取目录id
-        :param name: 仓库名字
-        :return: 目录id如果获取不到会抛出异常
-        """
-        self.init_db_if_needed()
-        if name is None:
-            try:
-                name = self._load_instance_info(self._find_maintain_directory('.'))['repository']
-            except (JSONDecodeError, FileNotFoundError) as e:
-                print(e)
-                raise OperationError(f'请指定查询的目录名字')
-
-        return self.db.find_repository(name)
 
     @classmethod
     def query_actions(
@@ -391,78 +183,6 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
         """
         return True
 
-    def _query_safely_delete_file_records(self, records: List[FileRecord]):
-        """
-        安全地删除文件记录，在文件记录删除前查询其是否是唯一的，如果是唯一的，则询问是否删除
-        :param records: 文件记录
-        :return: None
-        """
-        to_delete = []
-        not_save_to_delete = []
-        for record in records:
-            if record.md5 == FileRecord.EMPTY_MD5 or record.file_record_id is None:
-                raise CodingError('检查文件记录是否可以安全删除时需要保证该文件记录的md5值和文件id是有效的')
-            same_ids = set(self.db.query_file_record_ids_by_size_and_md5(size=record.size, md5=record.md5))
-            file_id = record.file_record_id
-            if file_id not in same_ids:
-                raise RunTimeError(f'文件记录与数据库不一致：{record}对应的数据库文件记录不存在')
-            for each in to_delete:
-                if each.file_record_id in same_ids:
-                    same_ids.remove(each.file_record_id)
-            same_ids.remove(file_id)
-            to_delete.append(record)
-            if len(same_ids) == 0:
-                not_save_to_delete.append(record)
-
-        if len(to_delete) == 0:
-            return
-        if len(not_save_to_delete) > 0:
-            for record in not_save_to_delete:
-                print(self.db.query_file_record_path(record))
-            if self.input_query(f'上述的文件记录内容在数据库中没有记录的备份，请问是否删除这些文件记录？'):
-                to_delete.extend(not_save_to_delete)
-        self._delete_file_records(to_delete)
-
-    def _delete_file_records(self, records: List[FileRecord]):
-        """
-        安全地删除文件记录，在文件记录删除前查询其是否是唯一的，如果是唯一的，则询问是否删除
-        :param records: 文件记录
-        :return: None
-        """
-        deleted = self.transaction(
-            self.db.delete_file_records,
-            file_records=records
-        )
-        print(f'删除了{deleted}条文件记录')
-
-    def _get_valid_repository_instances_paths(
-            self,
-            repository_name: str,
-            except_instance_names: Set[str]
-    ) -> List[str]:
-        """
-        获取指定目录有效的物理路径
-        :param repository_name: 仓库实例名字
-        :param except_instance_names: 要去除的实例路径（返回的结果将不包含该实例的路径）
-        :return: 其他有效的物理路径
-        """
-        other_dir_paths = []
-        not_exist_path_repository = []
-        # 这里假设其他物理位置下的路径的文件都是与数据库一致的
-        for name, instance in self.db.query_repository_instances(repository_name).items():
-            if name in except_instance_names:
-                continue
-            if instance.path is None or not exists(instance.path):
-                not_exist_path_repository.append(name)
-                continue
-            other_dir_paths.append(instance.path)
-        if len(not_exist_path_repository):
-            def reset_paths():
-                for name in not_exist_path_repository:
-                    self.db.reset_repository_instance_path(repository_name, name)
-            self.transaction(reset_paths)
-        return other_dir_paths
-
     def file_record_output_lines(self, file_records: List[FileRecord]) -> List[str]:
         """
         将文件记录转换成对应的输出字符串列表
@@ -474,22 +194,6 @@ class DataBaseScript(BaseScript, metaclass=ABCMeta):
             path = self.db.query_file_record_path(record)[1:]
             outputs.append(f'{path}\t{self.human_readable_size(record.size)}\t{record.modified_date}')
         return outputs
-
-    def _find_single_file_in_repository_instance_paths(
-            self, record: FileRecord, repository_instance_paths: List[str]
-    ) -> str | None:
-        """
-        在其他的管理记录中找到有效的指定文件记录的备份
-        :param record: 需要操作的文件记录
-        :param repository_instance_paths: 目录有效的物理路径
-        :return: [找到的其他文件副本路径]
-        """
-        for instance_path in repository_instance_paths:
-            record_path = self.db.query_file_record_split_path(record)
-            path = join(instance_path, *record_path)
-            if exists(path):
-                return path
-        return None
 
 
 class TerminalCallbacks:
