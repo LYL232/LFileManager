@@ -2,12 +2,15 @@
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QHeaderView,
     QHBoxLayout,
+    QLabel,
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QScrollArea,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -21,7 +24,7 @@ from .workers import Worker
 
 
 class RedundantDialog(QDialog):
-    """按大小/MD5 分组展示重复记录，勾选要删除的记录。"""
+    """按大小/MD5 分组展示重复记录，每个大小组使用独立表格。"""
 
     def __init__(self, app, parent=None):
         super().__init__(parent)
@@ -29,6 +32,8 @@ class RedundantDialog(QDialog):
         self._worker = None
         self._progress_dialog = None
         self._records_by_id = {}
+        self.size_groups = []
+        self.md5_tables = []
         self.setWindowTitle('查重去重 (qrf)')
         self.resize(900, 560)
 
@@ -38,16 +43,12 @@ class RedundantDialog(QDialog):
 
         self.size_tab = QWidget()
         self.size_layout = QVBoxLayout(self.size_tab)
-        self.size_table = QTableWidget(0, 2)
-        self.size_table.setHorizontalHeaderLabels(['大小', '路径'])
-        self.size_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        size_header = self.size_table.horizontalHeader()
-        size_header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        size_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.size_layout.addWidget(self.size_table)
+        self.size_scroll = QScrollArea()
+        self.size_scroll.setWidgetResizable(True)
+        self.size_layout.addWidget(self.size_scroll, 1)
         size_buttons = QWidget()
         size_buttons_layout = QHBoxLayout(size_buttons)
-        self.compute_md5_button = QPushButton('为这些记录计算 MD5')
+        self.compute_md5_button = QPushButton('为勾选的组计算 MD5')
         self.compute_md5_button.clicked.connect(self._compute_md5)
         size_buttons_layout.addWidget(self.compute_md5_button)
         size_buttons_layout.addStretch(1)
@@ -56,15 +57,9 @@ class RedundantDialog(QDialog):
 
         self.md5_tab = QWidget()
         self.md5_layout = QVBoxLayout(self.md5_tab)
-        self.md5_table = QTableWidget(0, 4)
-        self.md5_table.setHorizontalHeaderLabels(['勾选删除', '大小', 'MD5', '路径'])
-        self.md5_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        md5_header = self.md5_table.horizontalHeader()
-        md5_header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        md5_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        md5_header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        md5_header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.md5_layout.addWidget(self.md5_table)
+        self.md5_scroll = QScrollArea()
+        self.md5_scroll.setWidgetResizable(True)
+        self.md5_layout.addWidget(self.md5_scroll, 1)
         md5_buttons = QWidget()
         md5_buttons_layout = QHBoxLayout(md5_buttons)
         self.delete_button = QPushButton('删除勾选记录')
@@ -94,46 +89,113 @@ class RedundantDialog(QDialog):
         self._populate_md5_tab(size_md5)
 
     def _populate_size_tab(self, size_without_md5):
-        self.size_table.setRowCount(0)
+        self.size_groups = []
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+
         for size in sorted(size_without_md5, reverse=True):
-            for record in size_without_md5[size]:
-                row = self.size_table.rowCount()
-                self.size_table.insertRow(row)
-                self.size_table.setItem(row, 0, QTableWidgetItem(human_readable_size(size)))
-                path_item = QTableWidgetItem(self.app.db.query_file_record_path(record))
+            records = size_without_md5[size]
+            checkbox = QCheckBox(f'大小：{human_readable_size(size)}（{len(records)} 条）')
+            font = checkbox.font()
+            font.setBold(True)
+            checkbox.setFont(font)
+            checkbox.setChecked(True)
+            checkbox.toggled.connect(self._update_compute_button)
+            checkbox_wrapper = QWidget()
+            checkbox_wrapper_layout = QHBoxLayout(checkbox_wrapper)
+            checkbox_wrapper_layout.setContentsMargins(8, 2, 8, 2)
+            checkbox_wrapper_layout.addWidget(checkbox)
+            layout.addWidget(checkbox_wrapper)
+
+            table = self._new_table(['路径'], [QHeaderView.ResizeMode.Stretch])
+            layout.addWidget(table)
+            for record in sorted(records, key=self._path_of):
+                row = table.rowCount()
+                table.insertRow(row)
+                path_item = QTableWidgetItem(self._path_of(record))
                 path_item.setData(Qt.ItemDataRole.UserRole, record.file_record_id)
-                self.size_table.setItem(row, 1, path_item)
-        self.compute_md5_button.setEnabled(self.size_table.rowCount() > 0)
+                table.setItem(row, 0, path_item)
+
+            self.size_groups.append((checkbox, records))
+
+        layout.addStretch(1)
+        self.size_scroll.setWidget(container)
+        self._update_compute_button()
 
     def _populate_md5_tab(self, size_md5):
         self._records_by_id = {}
-        self.md5_table.setRowCount(0)
+        self.md5_tables = []
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+
         for size in sorted(size_md5, reverse=True):
-            for md5 in size_md5[size]:
-                for record in size_md5[size][md5]:
+            md5_groups = size_md5[size]
+            count = sum(len(records) for records in md5_groups.values())
+            layout.addWidget(self._make_group_header(
+                f'大小：{human_readable_size(size)}（{count} 条）'
+            ))
+            table = self._new_table(
+                ['勾选删除', 'MD5', '路径'],
+                [
+                    QHeaderView.ResizeMode.ResizeToContents,
+                    QHeaderView.ResizeMode.ResizeToContents,
+                    QHeaderView.ResizeMode.Stretch,
+                ],
+            )
+            self.md5_tables.append(table)
+            layout.addWidget(table)
+            for md5 in sorted(md5_groups):
+                for record in sorted(md5_groups[md5], key=self._path_of):
                     self._records_by_id[record.file_record_id] = record
-                    row = self.md5_table.rowCount()
-                    self.md5_table.insertRow(row)
+                    row = table.rowCount()
+                    table.insertRow(row)
                     check_item = QTableWidgetItem()
                     check_item.setFlags(
                         Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
                     )
                     check_item.setCheckState(Qt.CheckState.Unchecked)
-                    self.md5_table.setItem(row, 0, check_item)
-                    self.md5_table.setItem(row, 1, QTableWidgetItem(human_readable_size(size)))
-                    self.md5_table.setItem(row, 2, QTableWidgetItem(md5))
-                    path_item = QTableWidgetItem(self.app.db.query_file_record_path(record))
+                    table.setItem(row, 0, check_item)
+                    table.setItem(row, 1, QTableWidgetItem(md5))
+                    path_item = QTableWidgetItem(self._path_of(record))
                     path_item.setData(Qt.ItemDataRole.UserRole, record.file_record_id)
-                    self.md5_table.setItem(row, 3, path_item)
-        self.delete_button.setEnabled(self.md5_table.rowCount() > 0)
+                    table.setItem(row, 2, path_item)
+        layout.addStretch(1)
+        self.md5_scroll.setWidget(container)
+        self.delete_button.setEnabled(bool(self.md5_tables))
+
+    @staticmethod
+    def _make_group_header(text):
+        label = QLabel(text)
+        font = label.font()
+        font.setBold(True)
+        label.setFont(font)
+        return label
+
+    @staticmethod
+    def _new_table(columns, resize_modes):
+        table = QTableWidget(0, len(columns))
+        table.setHorizontalHeaderLabels(columns)
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        header = table.horizontalHeader()
+        for index, mode in enumerate(resize_modes):
+            header.setSectionResizeMode(index, mode)
+        return table
+
+    def _path_of(self, record):
+        return self.app.db.query_file_record_path(record)
+
+    def _update_compute_button(self):
+        self.compute_md5_button.setEnabled(
+            any(checkbox.isChecked() for checkbox, _ in self.size_groups)
+        )
 
     def _compute_md5(self):
         records = []
-        for row in range(self.size_table.rowCount()):
-            record_id = self.size_table.item(row, 1).data(Qt.ItemDataRole.UserRole)
-            record = self._find_record(record_id)
-            if record is not None:
-                records.append(record)
+        for checkbox, group_records in self.size_groups:
+            if checkbox.isChecked():
+                records.extend(group_records)
         if not records:
             return
 
@@ -179,13 +241,14 @@ class RedundantDialog(QDialog):
 
     def _delete_checked(self):
         records = []
-        for row in range(self.md5_table.rowCount()):
-            item = self.md5_table.item(row, 0)
-            if item is not None and item.checkState() == Qt.CheckState.Checked:
-                record_id = self.md5_table.item(row, 3).data(Qt.ItemDataRole.UserRole)
-                record = self._records_by_id.get(record_id)
-                if record is not None:
-                    records.append(record)
+        for table in self.md5_tables:
+            for row in range(table.rowCount()):
+                item = table.item(row, 0)
+                if item is not None and item.checkState() == Qt.CheckState.Checked:
+                    record_id = table.item(row, 2).data(Qt.ItemDataRole.UserRole)
+                    record = self._records_by_id.get(record_id)
+                    if record is not None:
+                        records.append(record)
         if not records:
             QMessageBox.information(self, '提示', '请先勾选要删除的记录')
             return
@@ -206,11 +269,3 @@ class RedundantDialog(QDialog):
             self.refresh()
         except Exception as e:
             QMessageBox.critical(self, '错误', str(e))
-
-    def _find_record(self, record_id):
-        if record_id in self._records_by_id:
-            return self._records_by_id[record_id]
-        for record in self.app.db.all_file_records():
-            if record.file_record_id == record_id:
-                return record
-        return None

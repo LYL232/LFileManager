@@ -47,7 +47,7 @@
 - 主窗口 `gui/main_window.py`：左侧仓库树，顶部常驻「新建仓库」「登记实例」按钮，右键 mkrepo / mkins / sync / cm / rm；右侧文件记录表（相对路径、大小、修改时间、MD5 值），表格上方显示当前仓库的名字、描述、总大小；搜索框对应 fin / fis，旁边有「搜索」「重置」按钮。
 - 工具栏：刷新、查重 (qrf)、检查目录 (qde)、数据库（下拉：导出 dump_db / 恢复备份 restore / 清空 clear_db）。
 - 同步向导 `gui/sync_dialog.py`：把「新增/删除/修改」列成可勾选表，每行可选动作；新增/修改默认「不计算MD5」；执行前确认，后台线程执行；删除本地文件后先列出空目录再确认删除；动作下拉框忽略滚轮事件。
-- 查重 `gui/redundant_dialog.py`：两个自适应表格 Tab（同大小未计算 MD5 / 完全重复 MD5），按需计算 MD5 并二次确认删除数据库记录。
+- 查重 `gui/redundant_dialog.py`：两个 Tab（同大小未计算 MD5 / 完全重复 MD5），每个大小组一个独立表格并加粗标题分隔；同大小未计算 MD5 的每组带勾选框，可选择为哪些组计算 MD5；删除数据库记录保留二次确认。
 - 检查目录：`gui/qde_confirm_dialog.py` 在碰撞时列出文件并询问是否算 MD5，`gui/qde_result_dialog.py` 用左右两个自适应表格展示结果（在库/不在库）。
 - 文件表模型 `gui/file_table_model.py`：`QAbstractTableModel` 虚拟化渲染，支持大量记录。
 - 线程与一致性：`gui/workers.py` 用 QThread 跑耗时操作，完成/进度回调绑定主线程 QObject 方法，progress 支持取消；`gui/qt_callbacks.py` 把 notify/progress 接到 Qt；同一时刻只持有一个打开的数据库镜像，操作后刷新视图。
