@@ -1,6 +1,6 @@
 # Lcollect 归档 / 交接文档
 
-> 本文档是后续开发时与 Codex agent 沟通的统一依据。开始任何改动前先读本文档和 `TODO.md`。
+> 本文档是后续开发时与 Codex agent 沟通的统一依据。开始任何改动前先读本文档和 `TODO.md`。后续待办以 `TODO.md` 为准。
 
 ## 项目目标
 
@@ -27,61 +27,33 @@
 - 仓库描述只要求非空字符串，允许空格；仓库名仍用 `name_single_character_check`。
 - 数据库配置：项目根目录 `database_config.json`（被 gitignore），缺失时回退到 `{'database': 'brute', 'data_base_root_path': '%.lfm_default_database'}`。
 
-## 前后端分层与 GUI 设计（当前接手主线）
+## 前后端分层
 
-### 分层
-
-- `base/`、`error/`、`database/`：领域模型与纯文本存储，保持不动。
+- `base/`、`error/`、`database/`：领域模型与纯文本存储。
 - `backend/`：与界面无关的业务逻辑（禁止 `input`/`print`），供 CLI 与 GUI 两个前端共用。
-- `scripts/`：命令行前端，含入口 `scripts/cli.py` 与 `scripts/__main__.py`。
-- `gui/`：GUI 前端，当前仅占位，见下方设计。
-- 入口：`python run.py` 与 `python -m scripts` 等价；`run.py` 只转发到 `scripts.cli.main`。
+- `scripts/`：命令行前端，入口 `scripts/cli.py` 与 `scripts/__main__.py`。
+- `gui/`：GUI 前端，入口 `gui/__main__.py`。
+- 入口：`python run.py` 与 `python -m scripts` 等价；`run.py` 只转发到 `scripts.cli.main`；GUI 用 `python -m gui`。
 
-### 本轮已完成的整理
+## 后端门面（已实现）
 
-- 命令行入口、参数解析、配置解析、命令分发已从 `run.py` 迁入 `scripts/cli.py`。
-- `backend/` 已有：`config.py`（配置解析/加载/打开数据库，兼容 BOM）、`sync.py`（`SyncDiff` + `compute_sync_diff`）、`redundant.py`（按大小/MD5 分类、按记录找物理实例）。
-- `scripts` 已改为调用上述 backend 逻辑，删除重复实现。
-- `gui/__init__.py` 仅占位，无实现。
-- 测试从 32 增至 37 例，全绿。
-- `backend/application.py` 门面 + 回调协议已实现，`scripts` 已迁移到门面（详见“后端门面”一节）。
+- `backend/application.py`：`FileManagerApp` 门面 + `Callbacks` 回调协议（`confirm`/`choose`/`notify`/`progress`）、`Option`、`human_readable_size`；仓库/实例 CRUD、同步、安全删除、查重去重、qde、dump/restore/clear 等业务逻辑都在这里。
+- `backend/config.py`：配置解析/加载/打开数据库，兼容 BOM；`backend/sync.py`：`SyncDiff` + `compute_sync_diff`；`backend/redundant.py`：按大小/MD5 分类、按记录找物理实例。
+- `scripts/common.py`、`scripts/database.py` 是薄 CLI 适配层；`scripts/base.py` 提供 `TerminalCallbacks` 把回调协议接到终端。
+- 检查目录(qde) 拆成 `plan_directory_existence`（按大小先分类出「确定不在库」和「碰撞待确认」）与 `apply_directory_existence`（按用户选择执行），GUI 在主线程询问后再后台执行。
 
-### 已确认的设计决策
+## GUI 现状
 
-- GUI 框架：PySide6。
-- 界面语言：中文。
-- 主界面：单窗口 + 左右分栏（左侧仓库树，右侧文件记录表）。
-- 两个前端并行：CLI 与 GUI 都调用同一套 backend 逻辑，只是交互方式不同。
-
-### 后端门面（下一步必须先做）
-
-在 `backend` 增加操作门面（建议 `backend/application.py` 的 `FileManagerApp`），包装一个 `Database`，把每个命令变成返回结构化结果的方法，例如 `list_repositories` / `create_repository` / `remove_repository` / `sync_instance`（先算差异再应用）/ `query_redundant` / `delete_file_records` 等。
-
-交互点用回调协议接出（CLI 用终端实现、GUI 用对话框实现）：
-
-- `confirm(message) -> bool`
-- `choose(prompt, options) -> selection`
-- `notify(message)`
-- `progress(done, total)`（支持取消）
-
-要求：先把现有 `scripts/common.py` 中混在脚本里的交互式决策流程（同步应用、安全删除、查重去重、qde 等）迁移到该门面，同时保持 CLI 现有行为与所有测试不变；迁移完成并全绿后再开始写 GUI 代码。
-
-### GUI 设计
-
-- 主窗口：左侧仓库树（仓库 -> 实例，右键提供 mkrepo / mkins / sync / cm / rm）；右侧文件记录表（相对路径、大小、修改时间、MD5 是否已计算），顶部搜索框对应 fin / fis，工具栏放 fr / size / qrf / qde / dump_db / clear_db；底部状态栏显示数据库位置与进度。
-- 同步（sync/manage）：独立对话框或向导，把 backend 算出的「新增/删除/修改/匹配」列成可勾选表，支持逐项选择动作，用户确认后才执行，保持“先出完整变更清单、逐行确认”的保守风格。
-- 查重（qrf）：专门视图，按大小/MD5 分组展示重复组，复选框选择保留项，删除只作用于数据库记录，并保留二次确认。
-- 线程与一致性：MD5 计算、同步、qde 等耗时操作放后台线程，UI 只消费 progress 回调并支持取消；同一时刻只持有一个打开的数据库镜像，操作后刷新对应视图。
+- 主窗口 `gui/main_window.py`：左侧仓库树，顶部常驻「新建仓库」「登记实例」按钮，右键 mkrepo / mkins / sync / cm / rm；右侧文件记录表（相对路径、大小、修改时间、MD5 值），表格上方显示当前仓库的名字、描述、总大小；搜索框对应 fin / fis，旁边有「搜索」「重置」按钮。
+- 工具栏：刷新、查重 (qrf)、检查目录 (qde)、数据库（下拉：导出 dump_db / 恢复备份 restore / 清空 clear_db）。
+- 同步向导 `gui/sync_dialog.py`：把「新增/删除/修改」列成可勾选表，每行可选动作；新增/修改默认「不计算MD5」；执行前确认，后台线程执行；删除本地文件后先列出空目录再确认删除；动作下拉框忽略滚轮事件。
+- 查重 `gui/redundant_dialog.py`：两个自适应表格 Tab（同大小未计算 MD5 / 完全重复 MD5），按需计算 MD5 并二次确认删除数据库记录。
+- 检查目录：`gui/qde_confirm_dialog.py` 在碰撞时列出文件并询问是否算 MD5，`gui/qde_result_dialog.py` 用左右两个自适应表格展示结果（在库/不在库）。
+- 文件表模型 `gui/file_table_model.py`：`QAbstractTableModel` 虚拟化渲染，支持大量记录。
+- 线程与一致性：`gui/workers.py` 用 QThread 跑耗时操作，完成/进度回调绑定主线程 QObject 方法，progress 支持取消；`gui/qt_callbacks.py` 把 notify/progress 接到 Qt；同一时刻只持有一个打开的数据库镜像，操作后刷新视图。
 - 错误处理：`OperationError` -> 警告对话框，`ArgumentError` -> 输入校验提示，未知异常 -> 错误对话框。
 
-### 接手步骤（顺序）
-
-1. 先实现 `backend/application.py` 门面 + 回调协议，并把 `scripts` 迁到门面上，跑通 `python run_tests.py`（保持全绿，37 例）。（已完成）
-2. 只读浏览：仓库树 + 文件表 + 搜索（ls / fr / fin / fis / size）。（已完成）
-3. 低风险写操作：mkrepo / mkins / rm / cm / dump_db / clear_db。（已完成）
-4. 同步向导与查重去重（sync / qrf / qde，含进度与后台线程）。（已完成）
-
-## 已完成（历史迁移 + 本轮收尾）
+## 已完成（历史记录）
 
 ### 历史迁移
 
@@ -90,46 +62,35 @@
 - P1 备份恢复：`dump_db` / `init_db <备份目录>` 复用主库四个文件。
 - 主流程可跑通：`init_db -> mkrepo -> mkins -> sync -> fr/ls/qrf/size/fin/fis/qde/cm/dump_db/init_db`。
 
-### 本轮收尾
+### 存储与脚本收尾
 
-- 存储切 JSONL + 短键。
+- 存储切 JSONL + 短键；读取兼容长键。
 - `assert + SelfRaisingError` 改显式 `raise`。
-- 落盘改临时目录 + 原子 rename，修复回退 bug；写盘逻辑归位到 `BruteDatabaseImage`，路径助手提为模块函数。
-- Windows 入口 `lfm.bat` / `lfm.ps1`；readme `repoins` -> `mkins`，补 `sync`/`manage` 与配置说明。
-- 输入确认去 BOM。
-- 清理死代码：删 `database/mysql.py`、`initialize_*`、`FileRecord.__INSTANCE`、`get_file_paths_of_dir`、未用 import。
-- 修复 `query_file_record_split_path` 根目录名泄漏（改为复用 `file_record_path` 缓存）。
-- 默认数据库配置缺失时回退到内置默认。
-- 仓库描述允许空格。
-- `fin`/`fis`/`qrf` 补上自动建库，与其它查询命令一致。
-- 测试套件：`run_tests.py` + `tests/`，37 个用例。
+- 落盘改临时目录 + 原子 rename，修复回退 bug；写盘逻辑归位到 `BruteDatabaseImage`。
+- Windows 入口 `lfm.bat` / `lfm.ps1`；readme 与文档统一。
+- 输入确认去 BOM；仓库描述允许空格；`fin`/`fis`/`qrf` 自动建库。
+- 清理死代码：`database/mysql.py`、`initialize_*`、`FileRecord.__INSTANCE`、`get_file_paths_of_dir`、`all_repositories`、迁移后遗留的 `SingleTransactionScript`/`FileMD5ComputingScript` 等。
+- 修复 `query_file_record_split_path` 根目录名泄漏；`ClearDataBaseScript` 增加 `q` 退出。
+- `dump_db` 允许输出到「不存在或为空的目录」。
 
-### 后端门面迁移（本轮）
+### 后端门面迁移
 
-- 新增 `backend/application.py`：`FileManagerApp` 门面 + `Callbacks` 回调协议（`confirm`/`choose`/`notify`/`progress`）、`Option`、`human_readable_size`。
-- `scripts/common.py`、`scripts/database.py` 改为薄 CLI 适配层，仓库/实例 CRUD、同步、安全删除、查重去重、qde、dump/restore/clear 等业务逻辑全部委托给门面。
-- `scripts/base.py` 增加 `TerminalCallbacks`（把回调协议接到终端），`query_actions` 增加返回值，`human_readable_size` 复用 backend 实现。
-- 修复安全删除逻辑：原实现会把“无备份”记录重复加入待删列表，删除时触发 KeyError；现按 `same_ids - deleting_ids` 判定记录是否安全。
-- 37 个测试全绿。
+- 新增 `backend/application.py` 门面 + 回调协议，`scripts` 迁移为薄适配层。
+- 修复安全删除逻辑：按 `same_ids - deleting_ids` 判定记录是否安全。
+- qde 由「直接算 MD5」改为「先比大小、有碰撞再问是否算 MD5」。
 
-### GUI 实现（本轮）
+### GUI 实现
 
-- 入口：`python -m gui`（`gui/__main__.py`），主窗口 `gui/main_window.py`。
-- 左侧仓库树（仓库 -> 实例，右键 mkrepo / mkins / sync / cm / rm）；右侧文件记录表（相对路径、大小、修改时间、MD5 是否已计算）；顶部搜索框对应 fin / fis；工具栏放 fr / size / qrf / qde / dump_db / clear_db；底部状态栏显示数据库位置与进度。
-- 同步向导 `gui/sync_dialog.py`：把 backend 算出的「新增/删除/修改」列成可勾选表，逐项可选动作，确认后在后台线程执行；查重 `gui/redundant_dialog.py`：按大小/MD5 分组，勾选删除数据库记录并保留二次确认。
-- 回调桥 `gui/qt_callbacks.py`：把 notify/progress 接到 Qt；后台任务 `gui/workers.py` 用 QThread 执行耗时操作，progress 支持取消。
-- 错误处理：`OperationError` -> 警告对话框，`ArgumentError` -> 输入校验提示，未知异常 -> 错误对话框。
+- 入口 `python -m gui`；主窗口、同步向导、查重、目录检查等对话框均已实现（见「GUI 现状」）。
+- 跨线程信号槽修复：Worker 完成/进度回调改为绑定主线程 QObject 方法，避免在工作线程操作 UI 导致卡死。
 
-## 旧待办（GUI 主线完成后继续）
+## 待办
 
-1. 删除死代码 `Database.all_repositories` / `BruteDatabase.all_repositories`（无调用者，确认后删）。
-2. 规模验收：用接近百万条记录测一次加载、展开路径、落盘耗时，确认内存方案可接受。
-3. （可选）更强一致性：四个 JSONL 的跨文件原子替换仍有一小窗口；如需“全有或全无”，可改成“世代目录 + 指针文件”。
-4. `ClearDataBaseScript` 默认导出目录已存在时会循环询问，可加更明确的退出/覆盖选项。（已完成：增加 `q` 退出）
-5. 清理 `scripts/base.py` 迁移后遗留的 `SingleTransactionScript` / `FileMD5ComputingScript` 及其方法（现无调用者，确认后删）。（已完成）
+后续待办统一以 `TODO.md` 为准（用户已新增需求，请勿在此重复或与之冲突）。
 
-## 验证方式
+## 开发环境与验证
 
-- 每次改动后必须 `python run_tests.py` 全绿（当前 37 用例，含 backend 用例）。
+- 依赖见 `requirements.txt`（tqdm、PySide6），Python 3.11+；使用本机自己的 Python/conda 环境即可，不要硬编码环境名。
+- 每次改动后必须 `python run_tests.py` 全绿（当前 39 用例，含 backend 用例）。
 - 语法检查：`python -c "import ast,glob; [ast.parse(open(f, encoding='utf-8').read()) for f in glob.glob('**/*.py', recursive=True)]"`。
 - 测试产物（`.lfm_default_database`、临时目录）用完清理。
