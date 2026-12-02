@@ -10,16 +10,17 @@ import os
 from os.path import exists, join, abspath, dirname
 
 from typing import Dict, List, Tuple, Callable
-from base import Repository, RepositoryInstance, FileRecord
+from base import Repository, RepositoryInstance, FileRecord, FileMove
 import shutil
 
 
-def _get_data_base_file_paths(directory_path: str) -> Tuple[str, str, str, str]:
+def _get_data_base_file_paths(directory_path: str) -> Tuple[str, str, str, str, str]:
     return (
         join(directory_path, 'repositories.jsonl'),
         join(directory_path, 'repository_root.jsonl'),
         join(directory_path, 'repository_instance.jsonl'),
         join(directory_path, 'file_record.jsonl'),
+        join(directory_path, 'file_move.jsonl'),
     )
 
 
@@ -40,6 +41,9 @@ class BruteDatabaseImage:
     # 所有文件记录 ID 到仓库内相对路径（不持久化，加载后在内存中展开）
     file_record_path: Dict[int, str] = field(default_factory=dict)
 
+    # 文件移动指针：旧文件记录 ID -> 移动指针
+    file_move: Dict[int, FileMove] = field(default_factory=dict)
+
     # 下一个文件记录ID
     next_file_record_id: int = 0
 
@@ -56,6 +60,11 @@ class BruteDatabaseImage:
             repository_root=self.repository_root.copy(),
             file_record={key: value.copy for key, value in self.file_record.items()},
             file_record_path=self.file_record_path.copy(),
+            file_move={key: FileMove(
+                old_file_record_id=value.old_file_record_id,
+                new_file_record_id=value.new_file_record_id,
+                confirmed=value.confirmed,
+            ) for key, value in self.file_move.items()},
             next_file_record_id=self.next_file_record_id
         )
 
@@ -65,7 +74,8 @@ class BruteDatabaseImage:
             repository_file_path,
             repository_root_file_path,
             repository_instance_file_path,
-            file_record_path
+            file_record_path,
+            file_move_path
         ) = _get_data_base_file_paths(directory_path)
         with open(repository_file_path, 'w', encoding='utf-8') as file:
             for name, repository in self.repository.items():
@@ -99,6 +109,13 @@ class BruteDatabaseImage:
                     't': file_record.modified_time,
                     'd': file_record.directory_file_record_id,
                     'm': file_record.md5,
+                }, ensure_ascii=False) + '\n')
+        with open(file_move_path, 'w', encoding='utf-8') as file:
+            for file_move in self.file_move.values():
+                file.write(json.dumps({
+                    'o': file_move.old_file_record_id,
+                    'n': file_move.new_file_record_id,
+                    'c': file_move.confirmed,
                 }, ensure_ascii=False) + '\n')
 
 
@@ -148,12 +165,14 @@ class BruteDatabase(Database):
             repository_file_path,
             repository_root_file_path,
             repository_instance_file_path,
-            file_record_path
+            file_record_path,
+            file_move_path
         ) = _get_data_base_file_paths(directory_path)
         repository = {}
         repository_root = {}
         repository_instance = {}
         file_record = {}
+        file_move = {}
         with open(repository_file_path, 'r', encoding='utf-8') as file:
             for line in file:
                 line = line.strip()
@@ -209,6 +228,21 @@ class BruteDatabase(Database):
                 parent = file_record.get(record.directory_file_record_id)
                 if parent is not None:
                     parent.children_id[record.full_name] = record.file_record_id
+        if exists(file_move_path):
+            with open(file_move_path, 'r', encoding='utf-8') as file:
+                for line in file:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    item = json.loads(line)
+                    old_id = int(item.get('o', item.get('old_file_record_id')))
+                    new_id = int(item.get('n', item.get('new_file_record_id')))
+                    confirmed = bool(item.get('c', item.get('confirmed')))
+                    file_move[old_id] = FileMove(
+                        old_file_record_id=old_id,
+                        new_file_record_id=new_id,
+                        confirmed=confirmed,
+                    )
 
         next_file_record_id = (max(file_record.keys()) + 1) if file_record else 0
         return BruteDatabaseImage(
@@ -217,6 +251,7 @@ class BruteDatabase(Database):
             repository_root=repository_root,
             file_record=file_record,
             file_record_path=cls._build_file_record_paths(file_record, repository_root),
+            file_move=file_move,
             next_file_record_id=next_file_record_id
         )
 
@@ -285,7 +320,8 @@ class BruteDatabase(Database):
             repository_file_path,
             repository_root_file_path,
             repository_instance_file_path,
-            file_record_path
+            file_record_path,
+            file_move_path
         ) = _get_data_base_file_paths(self.main_database_path)
         os.makedirs(self.main_database_path, exist_ok=True)
         with open(repository_file_path, 'w', encoding='utf-8') as _:
@@ -296,9 +332,11 @@ class BruteDatabase(Database):
             pass
         with open(file_record_path, 'w', encoding='utf-8') as _:
             pass
+        with open(file_move_path, 'w', encoding='utf-8') as _:
+            pass
 
     def is_initialized(self) -> bool:
-        return all(exists(each) for each in _get_data_base_file_paths(self.main_database_path))
+        return all(exists(each) for each in _get_data_base_file_paths(self.main_database_path)[:4])
 
     def delete_database(self):
         """
@@ -524,6 +562,11 @@ class BruteDatabase(Database):
                 parent = image.file_record.get(record.directory_file_record_id)
                 if parent is not None:
                     parent.children_id.pop(record.full_name, None)
+        deleted_ids = {each.file_record_id for each in file_records}
+        for old_id in list(image.file_move.keys()):
+            move = image.file_move[old_id]
+            if move.old_file_record_id in deleted_ids or move.new_file_record_id in deleted_ids:
+                image.file_move.pop(old_id, None)
         return len(file_records)
 
     def all_file_records(self) -> List[FileRecord]:
@@ -622,6 +665,59 @@ class BruteDatabase(Database):
     def query_file_record_split_path(self, file_record: FileRecord) -> List[str]:
         path = self.file_record_path(file_record)
         return path.split('/') if path else []
+
+    def file_moves(self) -> Dict[int, FileMove]:
+        """返回所有移动指针的拷贝，键为旧文件记录 ID。"""
+        return self._current_image.file_move.copy()
+
+    def new_file_move(
+            self,
+            old_file_record_id: int,
+            new_file_record_id: int,
+            confirmed: bool,
+    ) -> bool:
+        image = self._current_image
+        if old_file_record_id == new_file_record_id:
+            raise DataError('文件移动指针的旧记录与新记录不能相同')
+        old_record = image.file_record.get(old_file_record_id)
+        new_record = image.file_record.get(new_file_record_id)
+        if old_record is None or new_record is None:
+            raise DataError('文件移动指针引用的文件记录不存在')
+        if old_record.children_id or new_record.children_id:
+            raise DataError('文件移动指针只能用于文件记录')
+        if old_file_record_id in image.file_move:
+            raise DataError(f'文件记录{old_file_record_id}已经存在移动指针')
+        if self.find_final_file_record_id(new_file_record_id) == old_file_record_id:
+            raise DataError('文件移动指针会形成环')
+        image.file_move[old_file_record_id] = FileMove(
+            old_file_record_id=old_file_record_id,
+            new_file_record_id=new_file_record_id,
+            confirmed=confirmed,
+        )
+        return True
+
+    def update_file_move_confirmation(self, old_file_record_id: int, confirmed: bool) -> bool:
+        image = self._current_image
+        move = image.file_move.get(old_file_record_id)
+        if move is None:
+            raise DataError(f'找不到旧文件记录{old_file_record_id}的移动指针')
+        image.file_move[old_file_record_id] = FileMove(
+            old_file_record_id=move.old_file_record_id,
+            new_file_record_id=move.new_file_record_id,
+            confirmed=confirmed,
+        )
+        return True
+
+    def find_final_file_record_id(self, file_record_id: int) -> int:
+        image = self._current_image
+        current = file_record_id
+        visited = set()
+        while current in image.file_move:
+            if current in visited:
+                raise CodingError(f'文件移动指针存在环：{current}')
+            visited.add(current)
+            current = image.file_move[current].new_file_record_id
+        return current
 
 
 class BruteTransaction(Transaction):

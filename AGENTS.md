@@ -17,11 +17,12 @@
 
 ## 当前存储与实现要点
 
-- 落盘为 `main/` 下四个 JSONL 文件：`repositories.jsonl`、`repository_root.jsonl`、`repository_instance.jsonl`、`file_record.jsonl`，每行一条 JSON。
+- 落盘为 `main/` 下五个 JSONL 文件：`repositories.jsonl`、`repository_root.jsonl`、`repository_instance.jsonl`、`file_record.jsonl`、`file_move.jsonl`，每行一条 JSON。
 - JSONL 字段用短键：仓库 `n`(name)/`d`(desc)；仓库根 `n`/`r`(root_file_id)；实例 `r`(repo)/`i`(instance)/`p`(path)；文件 `id`/`n`(name)/`s`(suffix)/`z`(size)/`t`(modified_time)/`d`(directory_file_record_id)/`m`(md5)。
 - 读取端兼容旧的完整长键（如 `name`/`desc`/`file_record_id`），下次保存会重写为短键。
 - `modified_time` 直接用 `os.path.getmtime` 的 float，不经过 `strftime`/`mktime` 往返；仅展示时在 `FileRecord.modified_date` 里格式化。
 - `save_current_image_to_database` 原子写：先写 `temp_backup` 暂存目录，再把当前 `main` 复制为 `backup`（上一代快照），最后用 `os.replace` 逐个替换 `main`；失败用 `backup` 回滚。`_write_image_to_directory` 在 `BruteDatabaseImage` 上，`_get_data_base_file_paths` 是模块级函数。
+- 文件移动指针 `file_move.jsonl` 短键：`o`(旧文件记录ID)/`n`(新文件记录ID)/`c`(是否确定)。旧记录不删除，指针串成链表，同步时按链尾路径移动；删除文件记录时级联删除整条移动链表。
 - 所有校验用显式 `raise`，不用 `assert + SelfRaisingError`，`python -O` 下依然生效。
 - 交互输入统一去空白和 BOM 后再匹配（`scripts/base.py::_normalize_input`）。
 - 仓库描述只要求非空字符串，允许空格；仓库名仍用 `name_single_character_check`。
@@ -41,12 +42,13 @@
 - `backend/config.py`：配置解析/加载/打开数据库，兼容 BOM；`backend/sync.py`：`SyncDiff` + `compute_sync_diff`；`backend/redundant.py`：按大小/MD5 分类、按记录找物理实例。
 - `scripts/common.py`、`scripts/database.py` 是薄 CLI 适配层；`scripts/base.py` 提供 `TerminalCallbacks` 把回调协议接到终端。
 - 检查目录(qde) 拆成 `plan_directory_existence`（按大小先分类出「确定不在库」和「碰撞待确认」）与 `apply_directory_existence`（按用户选择执行），GUI 在主线程询问后再后台执行。
+- 移动感知同步：`SyncPlan` 增加 `moves_to_apply`（已知移动）与 `move_candidates`（按大小配对的疑似移动）；门面提供 `record_file_move` / `move_local_file` / `confirm_move_candidate_by_md5`，CLI 逐条询问，GUI 在同步向导中列出「移动 / 疑似移动」。
 
 ## GUI 现状
 
 - 主窗口 `gui/main_window.py`：左侧仓库树，顶部常驻「新建仓库」「登记实例」按钮，右键 mkrepo / mkins / sync / cm / rm；右侧文件记录表（相对路径、大小、修改时间、MD5 值），表格上方显示当前仓库的名字、描述、总大小；搜索框对应 fin / fis，旁边有「搜索」「重置」按钮。
 - 工具栏：刷新、查重 (qrf)、检查目录 (qde)、数据库（下拉：导出 dump_db / 恢复备份 restore / 清空 clear_db）。
-- 同步向导 `gui/sync_dialog.py`：把「新增/删除/修改」列成可勾选表，每行可选动作；新增/修改默认「不计算MD5」；执行前确认，后台线程执行；删除本地文件后先列出空目录再确认删除；动作下拉框忽略滚轮事件。
+- 同步向导 `gui/sync_dialog.py`：把「新增/删除/修改/移动/疑似移动」列成可勾选表，每行可选动作；新增/修改默认「不计算MD5」；执行前确认，后台线程执行；删除本地文件后先列出空目录再确认删除；动作下拉框忽略滚轮事件。
 - 查重 `gui/redundant_dialog.py`：两个 Tab（同大小未计算 MD5 / 完全重复 MD5），每个大小组一个独立表格并加粗标题分隔；同大小未计算 MD5 的每组带勾选框，可选择为哪些组计算 MD5；删除数据库记录保留二次确认。
 - 检查目录：`gui/qde_confirm_dialog.py` 在碰撞时列出文件并询问是否算 MD5，`gui/qde_result_dialog.py` 用左右两个自适应表格展示结果（在库/不在库）。
 - 文件表模型 `gui/file_table_model.py`：`QAbstractTableModel` 虚拟化渲染，支持大量记录。
@@ -84,6 +86,12 @@
 - 入口 `python -m gui`；主窗口、同步向导、查重、目录检查等对话框均已实现（见「GUI 现状」）。
 - 跨线程信号槽修复：Worker 完成/进度回调改为绑定主线程 QObject 方法，避免在工作线程操作 UI 导致卡死。
 
+### 文件移动追踪
+
+- 新增 `file_move.jsonl` 表与 `FileMove` 模型，`BruteDatabase` 支持指针增查改与链尾解析，落盘兼容旧库（缺失该表按空处理）。
+- 同步改为移动感知：区分「已知移动（应用）」「疑似移动（询问确认）」「剩余差异」；CLI 与 GUI 同步向导均接入。
+- 删除文件记录时级联删除整条移动链表，避免悬挂指针。
+
 ## 待办
 
 后续待办统一以 `TODO.md` 为准（用户已新增需求，请勿在此重复或与之冲突）。
@@ -91,6 +99,6 @@
 ## 开发环境与验证
 
 - 依赖见 `requirements.txt`（tqdm、PySide6），Python 3.11+；使用本机自己的 Python/conda 环境即可，不要硬编码环境名。
-- 每次改动后必须 `python run_tests.py` 全绿（当前 39 用例，含 backend 用例）。
+- 每次改动后必须 `python run_tests.py` 全绿（当前 42 用例，含 backend 用例）。
 - 语法检查：`python -c "import ast,glob; [ast.parse(open(f, encoding='utf-8').read()) for f in glob.glob('**/*.py', recursive=True)]"`。
 - 测试产物（`.lfm_default_database`、临时目录）用完清理。

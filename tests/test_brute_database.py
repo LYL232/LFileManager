@@ -150,6 +150,24 @@ class BruteDatabaseTest(unittest.TestCase):
         records = restored.repository_file_records('repo1')
         self.assertEqual(restored.file_record_path(records[0]), 'alpha.txt')
 
+    def test_file_move_roundtrip(self):
+        self.db.new_repository('repo1', 'desc-one')
+        self.db.new_file_records('repo1', [
+            ('/old.txt', FileRecord('old', '.txt', 11, 11.5)),
+            ('/new.txt', FileRecord('new', '.txt', 11, 12.5)),
+        ])
+        ids = {self.db.file_record_path(record): record.file_record_id
+               for record in self.db.repository_file_records('repo1')}
+        self.assertTrue(self.db.new_file_move(ids['old.txt'], ids['new.txt'], True))
+        self.assertEqual(self.db.find_final_file_record_id(ids['old.txt']), ids['new.txt'])
+        self.db.save_current_image_to_database()
+
+        reloaded = BruteDatabase(self.db_root, logger=lambda msg: None)
+        moves = reloaded.file_moves()
+        self.assertEqual(set(moves), {ids['old.txt']})
+        self.assertEqual(moves[ids['old.txt']].new_file_record_id, ids['new.txt'])
+        self.assertTrue(moves[ids['old.txt']].confirmed)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,7 +1,7 @@
 from abc import ABCMeta, abstractmethod
 from typing import List, Dict, Tuple
 
-from base import Repository, RepositoryInstance, FileRecord
+from base import Repository, RepositoryInstance, FileRecord, FileMove
 from error import DataError
 from .str_check import name_single_character_check
 
@@ -307,6 +307,45 @@ class Database(metaclass=ABCMeta):
         查询文件记录的分割后的路径
         :param file_record: 文件记录
         :return: 从仓库根到指定文件的每个目录的名字和文件的名字
+        """
+
+    @abstractmethod
+    def file_moves(self) -> Dict[int, FileMove]:
+        """
+        查询所有文件移动指针
+        :return: 旧文件记录ID -> 移动指针
+        """
+
+    @abstractmethod
+    def new_file_move(
+            self,
+            old_file_record_id: int,
+            new_file_record_id: int,
+            confirmed: bool,
+    ) -> bool:
+        """
+        新增一条文件移动指针
+        :param old_file_record_id: 旧文件记录ID
+        :param new_file_record_id: 新文件记录ID
+        :param confirmed: 指针是否确定
+        :return: 是否创建成功
+        """
+
+    @abstractmethod
+    def update_file_move_confirmation(self, old_file_record_id: int, confirmed: bool) -> bool:
+        """
+        更新文件移动指针的确定状态
+        :param old_file_record_id: 旧文件记录ID
+        :param confirmed: 新的确定状态
+        :return: 是否更新成功
+        """
+
+    @abstractmethod
+    def find_final_file_record_id(self, file_record_id: int) -> int:
+        """
+        沿着移动链表找到末端文件记录ID
+        :param file_record_id: 起始文件记录ID
+        :return: 链尾文件记录ID
         """
 
     def query_file_record_path(self, file_record: FileRecord) -> str:

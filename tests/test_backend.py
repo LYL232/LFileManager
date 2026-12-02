@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -114,6 +115,52 @@ class ApplicationTest(unittest.TestCase):
         paths = {self.db.file_record_path(record)
                  for record in self.db.repository_file_records('repo1')}
         self.assertEqual(paths, {'a.txt'})
+
+    def test_delete_file_records_expands_move_chain(self):
+        self.app.create_repository('repo1', 'desc-one')
+        self.db.new_file_records('repo1', [
+            ('/a.txt', FileRecord('a', '.txt', 10, 1.0)),
+            ('/b.txt', FileRecord('b', '.txt', 10, 2.0)),
+            ('/c.txt', FileRecord('c', '.txt', 10, 3.0)),
+        ])
+        ids = {self.db.file_record_path(record): record.file_record_id
+               for record in self.db.repository_file_records('repo1')}
+        self.db.new_file_move(ids['a.txt'], ids['b.txt'], True)
+        self.db.new_file_move(ids['b.txt'], ids['c.txt'], False)
+
+        a_record = next(record for record in self.db.repository_file_records('repo1')
+                        if self.db.file_record_path(record) == 'a.txt')
+        self.assertEqual(self.app.delete_file_records([a_record]), 3)
+        self.assertEqual(self.db.repository_file_records('repo1'), [])
+        self.assertEqual(self.db.file_moves(), {})
+
+    def test_compute_sync_plan_moves_to_apply(self):
+        self.app.create_repository('repo1', 'desc-one')
+        self.db.new_file_records('repo1', [
+            ('/old/name.txt', FileRecord('name', '.txt', 10, 1.0)),
+            ('/new/name.txt', FileRecord('name', '.txt', 10, 2.0)),
+        ])
+        ids = {self.db.file_record_path(record): record.file_record_id
+               for record in self.db.repository_file_records('repo1')}
+        self.db.new_file_move(ids['old/name.txt'], ids['new/name.txt'], True)
+
+        instance_path = os.path.join(self.tmp.name, 'inst')
+        os.makedirs(os.path.join(instance_path, 'old'))
+        with open(os.path.join(instance_path, 'old', 'name.txt'), 'wb') as file:
+            file.write(b'1234567890')
+        os.makedirs(os.path.join(instance_path, '.lyl232fm'))
+        with open(os.path.join(instance_path, '.lyl232fm', 'info'), 'w', encoding='utf-8') as file:
+            json.dump({'repository': 'repo1', 'instance_name': 'inst'}, file)
+        self.db.new_repository_instance('repo1', 'inst', instance_path)
+
+        plan = self.app.compute_sync_plan(instance_path, 'repo1', 'inst')
+        self.assertEqual(len(plan.moves_to_apply), 1)
+        move = plan.moves_to_apply[0]
+        self.assertEqual(move.source_path, '/old/name.txt')
+        self.assertEqual(move.target_path, '/new/name.txt')
+        self.assertTrue(move.confirmed)
+        self.assertEqual(plan.local_only, set())
+        self.assertEqual(plan.db_only, set())
 
 
 class EmptyDirsTest(unittest.TestCase):

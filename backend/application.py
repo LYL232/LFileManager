@@ -10,17 +10,17 @@ import json
 import os
 import shutil
 import time
-from dataclasses import dataclass
+import hashlib
+from dataclasses import dataclass, field
 from json.decoder import JSONDecodeError
 from os.path import abspath, dirname, exists, isdir, join
 from typing import Callable, Dict, Iterable, List, Protocol, Sequence, Set, Tuple
 
-from base import FileRecord, Repository, RepositoryInstance
+from base import FileMove, FileRecord, Repository, RepositoryInstance
 from database import Database, name_single_character_check
 from error import CodingError, DataError, OperationError, RunTimeError
 
 from .redundant import classify_by_size_and_md5, find_instance_for_record
-from .sync import compute_sync_diff
 
 
 def human_readable_size(byte_size: int) -> str:
@@ -59,6 +59,26 @@ class SyncPlan:
     db_only: Set[str]
     conflict: List[str]
     matched_count: int
+    moves_to_apply: List['MoveToApply'] = field(default_factory=list)
+    move_candidates: List['MoveCandidate'] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class MoveToApply:
+    """已知移动：把本地文件从旧路径移动到链尾路径。"""
+    source_path: str
+    target_path: str
+    old_record: FileRecord
+    final_record: FileRecord
+    confirmed: bool
+
+
+@dataclass(frozen=True)
+class MoveCandidate:
+    """疑似移动：数据库缺失记录与本地新增文件的大小配对候选。"""
+    db_record: FileRecord
+    local_path: str
+    local_record: FileRecord
 
 
 class Callbacks(Protocol):
@@ -358,9 +378,34 @@ class FileManagerApp:
     # 安全删除
     # ------------------------------------------------------------------
     def delete_file_records(self, records: List[FileRecord]) -> int:
+        records = self._expand_to_move_chains(records)
         deleted = self._transaction(self.db.delete_file_records, file_records=records)
         self._notify(f'删除了{deleted}条文件记录')
         return deleted
+
+    def _expand_to_move_chains(self, records: List[FileRecord]) -> List[FileRecord]:
+        """把待删记录扩展为其所在的整条移动链表（含所有指针连接的两端）。"""
+        ids = {record.file_record_id for record in records if record.file_record_id is not None}
+        if not ids:
+            return list(records)
+        moves = self.db.file_moves()
+        changed = True
+        while changed:
+            changed = False
+            for old_id, move in moves.items():
+                if old_id in ids and move.new_file_record_id not in ids:
+                    ids.add(move.new_file_record_id)
+                    changed = True
+                if move.new_file_record_id in ids and old_id not in ids:
+                    ids.add(old_id)
+                    changed = True
+        all_records = self.db.all_file_records()
+        by_id = {record.file_record_id: record for record in all_records}
+        expanded = [by_id[record_id] for record_id in ids if record_id in by_id]
+        for record in records:
+            if record.file_record_id in ids and record not in expanded:
+                expanded.append(record)
+        return expanded
 
     def delete_file_records_safely(self, records: List[FileRecord]) -> int:
         records = list(records)
@@ -446,18 +491,103 @@ class FileManagerApp:
         )
         db_records = self.db.repository_file_records(repository_instance.repository_name)
         local_records = dict(repository_instance.instance_file_records())
-        db_by_path = {self.db.query_file_record_path(record): record for record in db_records}
-        diff = compute_sync_diff(local_records, db_records, self.db.query_file_record_path)
+        return self._build_sync_plan(repository_instance, path, local_records, db_records)
+
+    def _build_sync_plan(
+            self,
+            repository_instance: RepositoryInstance,
+            instance_path: str,
+            local_records: Dict[str, FileRecord],
+            db_records: List[FileRecord],
+    ) -> SyncPlan:
+        """构建移动感知的同步计划。"""
+        db_path_of = self.db.query_file_record_path
+        db_by_path = {db_path_of(record): record for record in db_records}
+        id_to_record = {record.file_record_id: record for record in db_records}
+        moves = self.db.file_moves()
+        superseded_ids = set(moves.keys())
+
+        final_by_path: Dict[str, FileRecord] = {}
+        superseded_by_path: Dict[str, FileRecord] = {}
+        for record in db_records:
+            if record.file_record_id in superseded_ids:
+                superseded_by_path[db_path_of(record)] = record
+            else:
+                final_by_path[db_path_of(record)] = record
+
+        local_paths = set(local_records.keys())
+        final_paths = set(final_by_path.keys())
+        old_paths = set(superseded_by_path.keys())
+
+        common_paths = local_paths & final_paths
+        local_only = local_paths - final_paths - old_paths
+        db_only = final_paths - local_paths
+        conflict = [
+            path for path in common_paths
+            if local_records[path].size != final_by_path[path].size
+            or local_records[path].modified_time != final_by_path[path].modified_time
+        ]
+
+        moves_to_apply: List[MoveToApply] = []
+        for old_path in sorted(local_paths & old_paths):
+            old_record = superseded_by_path[old_path]
+            final_id = self.db.find_final_file_record_id(old_record.file_record_id)
+            final_record = id_to_record.get(final_id)
+            if final_record is None:
+                continue
+            target_path = db_path_of(final_record)
+            if target_path in local_paths:
+                local_only.add(old_path)
+                continue
+            moves_to_apply.append(MoveToApply(
+                source_path=old_path,
+                target_path=target_path,
+                old_record=old_record,
+                final_record=final_record,
+                confirmed=all(move.confirmed for _, move in self._move_chain(old_record.file_record_id)),
+            ))
+            db_only.discard(target_path)
+
+        move_candidates: List[MoveCandidate] = []
+        local_by_size: Dict[int, List[str]] = {}
+        for path in local_only:
+            local_by_size.setdefault(local_records[path].size, []).append(path)
+        for old_path in sorted(db_only):
+            db_record = final_by_path[old_path]
+            for local_path in sorted(local_by_size.get(db_record.size, [])):
+                move_candidates.append(MoveCandidate(
+                    db_record=db_record,
+                    local_path=local_path,
+                    local_record=local_records[local_path],
+                ))
+
         return SyncPlan(
             repository_instance=repository_instance,
-            instance_path=path,
+            instance_path=instance_path,
             local_records=local_records,
             db_records=db_by_path,
-            local_only=diff.local_only,
-            db_only=diff.db_only,
-            conflict=diff.conflict,
-            matched_count=diff.matched_count,
+            local_only=local_only,
+            db_only=db_only,
+            conflict=conflict,
+            matched_count=len(common_paths) - len(conflict),
+            moves_to_apply=moves_to_apply,
+            move_candidates=move_candidates,
         )
+
+    def _move_chain(self, start_id: int) -> List[Tuple[int, 'FileMove']]:
+        """从起始记录沿移动指针走到链尾，返回 [(旧ID, 指针), ...]。"""
+        moves = self.db.file_moves()
+        chain: List[Tuple[int, FileMove]] = []
+        current = start_id
+        visited = set()
+        while current in moves:
+            if current in visited:
+                raise CodingError(f'文件移动指针存在环：{current}')
+            visited.add(current)
+            move = moves[current]
+            chain.append((current, move))
+            current = move.new_file_record_id
+        return chain
 
     def insert_file_records(
             self,
@@ -580,29 +710,261 @@ class FileManagerApp:
             return
 
         local_records = dict(local_path_records)
-        diff = compute_sync_diff(local_records, db_records, self.db.query_file_record_path)
-        self._print_sync_preview(diff.local_only, diff.db_only, diff.conflict, diff.matched_count)
+        plan = self._build_sync_plan(repository_instance, path, local_records, db_records)
+        self._print_sync_preview(plan)
         if not self._confirm('是否按上述清单执行同步？'):
             self._notify('已取消')
             return
-        self._compare_local_records_to_db_records(repository_instance, path, local_records, db_records)
+
+        self._process_move_candidates(repository_instance, plan)
+        self._apply_moves_to_apply(repository_instance, plan)
+
+        local_records = dict(repository_instance.instance_file_records())
+        db_records = self.db.repository_file_records(repository_instance.repository_name)
+        self._process_remaining_diffs(repository_instance, path, local_records, db_records)
+
         if self._check_empty_dir(path) and self._confirm('检测到存在空目录，是否删除它们？'):
             self._remove_empty_dir(path)
 
-    def _print_sync_preview(self, local_only, db_only, conflict, matched_count):
+    def _print_sync_preview(self, plan: SyncPlan):
         lines = ['=' * 80, '同步变更清单']
-        lines.append(f'新增(本地有、数据库无): {len(local_only)}')
-        for p in sorted(local_only):
+        lines.append(f'新增(本地有、数据库无): {len(plan.local_only)}')
+        for p in sorted(plan.local_only):
             lines.append(f'  + {p}')
-        lines.append(f'删除(数据库有、本地无): {len(db_only)}')
-        for p in sorted(db_only):
+        lines.append(f'删除(数据库有、本地无): {len(plan.db_only)}')
+        for p in sorted(plan.db_only):
             lines.append(f'  - {p}')
-        lines.append(f'修改(两边都有但大小或时间不同): {len(conflict)}')
-        for p in sorted(conflict):
+        lines.append(f'修改(两边都有但大小或时间不同): {len(plan.conflict)}')
+        for p in sorted(plan.conflict):
             lines.append(f'  ~ {p}')
-        lines.append(f'匹配(无需改动): {matched_count}')
+        lines.append(f'应用移动: {len(plan.moves_to_apply)}')
+        for move in plan.moves_to_apply:
+            lines.append(f'  > {move.source_path} -> {move.target_path}')
+        lines.append(f'疑似移动(需确认): {len(plan.move_candidates)}')
+        for candidate in plan.move_candidates:
+            lines.append(f'  ? {self.db.query_file_record_path(candidate.db_record)} -> {candidate.local_path}')
+        lines.append(f'匹配(无需改动): {plan.matched_count}')
         lines.append('=' * 80)
         self._notify('\n'.join(lines))
+
+    def _process_move_candidates(self, repository_instance: RepositoryInstance, plan: SyncPlan):
+        by_db: Dict[int, List[MoveCandidate]] = {}
+        for candidate in plan.move_candidates:
+            by_db.setdefault(candidate.db_record.file_record_id, []).append(candidate)
+
+        for candidates in by_db.values():
+            db_record = candidates[0].db_record
+            old_path = self.db.query_file_record_path(db_record)
+            target = self._ask_move_target(old_path, candidates)
+            if target is None:
+                continue
+            confirmed = self._ask_move_confirmation(old_path, target.local_path)
+            if confirmed is None:
+                continue
+            if confirmed:
+                self.record_file_move(repository_instance, db_record, target.local_path, target.local_record, True)
+            elif db_record.md5 != FileRecord.EMPTY_MD5:
+                new_real_path = join(
+                    plan.instance_path, *target.local_path.strip('/').split('/')
+                )
+                if self._compute_file_md5(new_real_path) == db_record.md5:
+                    self.record_file_move(repository_instance, db_record, target.local_path, target.local_record, True)
+                else:
+                    self._notify(f'MD5不一致，不记录为移动：{old_path} -> {target.local_path}')
+            else:
+                self.record_file_move(repository_instance, db_record, target.local_path, target.local_record, False)
+
+    def _ask_move_target(self, old_path: str, candidates: List[MoveCandidate]):
+        options = [Option(str(i), f'移动到：{c.local_path}') for i, c in enumerate(candidates)]
+        options.append(Option('none', '不是移动'))
+        while True:
+            choice = self._choose(
+                f'数据库记录 {old_path} 在本地缺失，疑似被移动，请选择移动目标：',
+                options,
+            )
+            if choice in ('none', 's', 'skip'):
+                return None
+            for i, candidate in enumerate(candidates):
+                if choice == str(i):
+                    return candidate
+
+    def _ask_move_confirmation(self, old_path: str, new_path: str):
+        while True:
+            choice = self._choose(
+                f'确认移动：{old_path} -> {new_path}，请问这是文件移动吗？',
+                [Option('y', '是，确定是移动'), Option('u', '不确定')],
+            )
+            if choice == 'y':
+                return True
+            if choice == 'u':
+                return False
+            if choice in ('s', 'skip'):
+                return None
+
+    def record_file_move(
+            self,
+            repository_instance: RepositoryInstance,
+            old_record: FileRecord,
+            local_path: str,
+            local_record: FileRecord,
+            confirmed: bool,
+    ):
+        self._transaction(
+            self.db.new_file_records,
+            repository_instance.repository_name,
+            file_records=[(local_path, local_record)],
+        )
+        if confirmed and old_record.md5 != FileRecord.EMPTY_MD5:
+            local_record.md5 = old_record.md5
+            self._transaction(self.db.update_file_records, file_records=[local_record])
+        self._transaction(
+            self.db.new_file_move,
+            old_record.file_record_id,
+            local_record.file_record_id,
+            confirmed,
+        )
+
+    def confirm_move_candidate_by_md5(
+            self,
+            instance_path: str,
+            db_record: FileRecord,
+            local_path: str,
+    ) -> bool:
+        """计算本地新增文件的 MD5，与旧记录 MD5 比对是否一致。"""
+        real_path = join(instance_path, *local_path.strip('/').split('/'))
+        if not exists(real_path):
+            return False
+        return self._compute_file_md5(real_path) == db_record.md5
+
+    def _apply_moves_to_apply(self, repository_instance: RepositoryInstance, plan: SyncPlan):
+        for move in plan.moves_to_apply:
+            if move.confirmed:
+                self.move_local_file(plan.instance_path, move.source_path, move.target_path)
+                self._notify(f'已移动：{move.source_path} -> {move.target_path}')
+                continue
+            if self._confirm(
+                    f'检测到不确定的移动：{move.source_path} -> {move.target_path}，是否计算MD5确认？'
+            ):
+                if self._confirm_move_chain_by_md5(repository_instance, plan.instance_path, move):
+                    self.move_local_file(plan.instance_path, move.source_path, move.target_path)
+                    self._notify(f'已确认并移动：{move.source_path} -> {move.target_path}')
+                else:
+                    self._notify('MD5不一致或无法确认，按删除旧文件并从其他实例复制处理')
+                    self._fallback_delete_and_copy(repository_instance, plan.instance_path, move)
+            else:
+                self._fallback_delete_and_copy(repository_instance, plan.instance_path, move)
+
+    def move_local_file(self, instance_path: str, source_path: str, target_path: str) -> bool:
+        source_real = join(instance_path, *source_path.strip('/').split('/'))
+        target_real = join(instance_path, *target_path.strip('/').split('/'))
+        if not exists(source_real):
+            return False
+        if exists(target_real):
+            raise OperationError(f'移动目标路径已存在：{target_real}')
+        os.makedirs(dirname(target_real), exist_ok=True)
+        shutil.move(source_real, target_real)
+        return True
+
+    def _confirm_move_chain_by_md5(
+            self,
+            repository_instance: RepositoryInstance,
+            instance_path: str,
+            move: MoveToApply,
+    ) -> bool:
+        source_real = join(instance_path, *self.db.query_file_record_path(move.old_record).strip('/').split('/'))
+        if not exists(source_real):
+            return False
+        other_paths = self._get_valid_repository_instances_paths(
+            repository_instance.repository_name, {repository_instance.instance_name}
+        )
+        other = self._find_single_file_in_repository_instance_paths(move.final_record, other_paths)
+        if other is None:
+            return False
+        if self._compute_file_md5(source_real) != self._compute_file_md5(other):
+            return False
+        for _, move_ptr in self._move_chain(move.old_record.file_record_id):
+            if not move_ptr.confirmed:
+                self._transaction(self.db.update_file_move_confirmation, move_ptr.old_file_record_id, True)
+        return True
+
+    @staticmethod
+    def _compute_file_md5(path: str) -> str:
+        m = hashlib.md5()
+        with open(path, 'rb') as file:
+            while True:
+                data = file.read(FileRecord.FILE_MD5_COMPUTE_READ_BUFFER)
+                if not data:
+                    break
+                m.update(data)
+        return m.hexdigest()
+
+    def _fallback_delete_and_copy(
+            self,
+            repository_instance: RepositoryInstance,
+            instance_path: str,
+            move: MoveToApply,
+    ):
+        source_real = join(instance_path, *move.source_path.strip('/').split('/'))
+        target_real = join(instance_path, *move.target_path.strip('/').split('/'))
+        other_paths = self._get_valid_repository_instances_paths(
+            repository_instance.repository_name, {repository_instance.instance_name}
+        )
+        other = self._find_single_file_in_repository_instance_paths(move.final_record, other_paths)
+        if other is not None:
+            if exists(target_real):
+                raise OperationError(f'复制目标路径已存在：{target_real}')
+            os.makedirs(dirname(target_real), exist_ok=True)
+            shutil.copy2(other, target_real)
+            self._remove_single_file(source_real)
+        else:
+            if self._confirm('没有其他实例可复制新文件，继续将删除旧文件且新文件保持缺失，是否继续？'):
+                self._remove_single_file(source_real)
+            else:
+                self._notify('已保留旧文件')
+
+    def _process_remaining_diffs(
+            self,
+            repository_instance: RepositoryInstance,
+            instance_path: str,
+            local_records: Dict[str, FileRecord],
+            db_records: List[FileRecord],
+    ):
+        db_path_of = self.db.query_file_record_path
+        moves = self.db.file_moves()
+        superseded_ids = set(moves.keys())
+        db_final_by_path = {
+            db_path_of(record): record
+            for record in db_records
+            if record.file_record_id not in superseded_ids
+        }
+        local_paths = set(local_records.keys())
+        final_paths = set(db_final_by_path.keys())
+        old_paths = {db_path_of(record) for record in db_records if record.file_record_id in superseded_ids}
+        common = local_paths & final_paths
+
+        conflict, match_with_md5, match_wo_md5 = {}, {}, {}
+        for path in common:
+            local_record = local_records[path]
+            db_record = db_final_by_path[path]
+            if local_record.size == db_record.size and local_record.modified_time == db_record.modified_time:
+                if db_record.md5 != FileRecord.EMPTY_MD5:
+                    match_with_md5[path] = (local_record, db_record)
+                else:
+                    match_wo_md5[path] = (local_record, db_record)
+            else:
+                conflict[path] = (local_record, db_record)
+
+        self._common_path_match_without_db_md5_action(repository_instance, match_wo_md5)
+        conflict.update(self._common_path_match_with_db_md5_action(repository_instance, match_with_md5))
+        deleted_local = self._common_path_conflict_action(repository_instance, instance_path, conflict)
+
+        db_unique = final_paths - local_paths
+        for record in deleted_local:
+            db_unique.add(db_path_of(record))
+        self._unique_db_records_action(repository_instance, instance_path, db_unique, db_final_by_path)
+
+        local_unique = local_paths - final_paths - old_paths
+        self._unique_local_records_action(repository_instance, instance_path, local_unique, local_records)
 
     def _insert_file_records_with_md5(
             self,
@@ -652,64 +1014,6 @@ class FileManagerApp:
         if batch:
             res.append(self._transaction(func, *args, **kwargs, file_records=batch))
         return res
-
-    def _compare_local_records_to_db_records(
-            self,
-            repository_instance: RepositoryInstance,
-            instance_directory_path: str,
-            local_records: Dict[str, FileRecord],
-            db_records: List[FileRecord],
-    ):
-        db_records = {self.db.query_file_record_path(each): each for each in db_records}
-        current_paths = set(local_records.keys())
-        db_file_path = set(db_records.keys())
-        common_path = current_paths.intersection(db_file_path)
-        current_unique = current_paths - db_file_path
-        db_unique = db_file_path - current_paths
-
-        deleted_local_records = self._common_path_records_action(
-            repository_instance, instance_directory_path, common_path, local_records, db_records
-        )
-        for each in deleted_local_records:
-            db_unique.add(self.db.query_file_record_path(each))
-        self._unique_db_records_action(
-            repository_instance, instance_directory_path, db_unique, db_records
-        )
-        self._unique_local_records_action(
-            repository_instance, instance_directory_path, current_unique, local_records
-        )
-
-    def _common_path_records_action(
-            self,
-            repository_instance: RepositoryInstance,
-            instance_directory_path: str,
-            common_path: Set[str],
-            local_records: Dict[str, FileRecord],
-            db_records: Dict[str, FileRecord],
-    ) -> List[FileRecord]:
-        if len(common_path) == 0:
-            return []
-        conflict, match_with_md5, match_wo_md5 = {}, {}, {}
-        for path in common_path:
-            local_record = local_records[path]
-            db_record = db_records[path]
-            local_record.file_record_id = db_record.file_record_id
-            local_record.directory_file_record_id = db_record.directory_file_record_id
-            if local_record.size == db_record.size and local_record.modified_time == db_record.modified_time:
-                if db_record.md5 != FileRecord.EMPTY_MD5:
-                    match_with_md5[path] = (local_record, db_record)
-                else:
-                    match_wo_md5[path] = (local_record, db_record)
-            else:
-                conflict[path] = (local_record, db_record)
-
-        self._common_path_match_without_db_md5_action(repository_instance, match_wo_md5)
-        conflict.update(self._common_path_match_with_db_md5_action(
-            repository_instance, match_with_md5
-        ))
-        return self._common_path_conflict_action(
-            repository_instance, instance_directory_path, conflict
-        )
 
     def _common_path_match_without_db_md5_action(
             self,

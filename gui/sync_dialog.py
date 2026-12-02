@@ -36,6 +36,10 @@ class SyncDialog(QDialog):
     ACTION_COPY_FROM_OTHER = '从其他实例复制'
     ACTION_UPDATE_MD5 = '以本地覆盖数据库(计算MD5)'
     ACTION_UPDATE_PLAIN = '以本地覆盖数据库(不计算MD5)'
+    ACTION_MOVE_LOCAL = '移动本地文件到新路径'
+    ACTION_RECORD_MOVE_CONFIRMED = '记录为移动(确定)'
+    ACTION_RECORD_MOVE_UNCERTAIN = '记录为移动(不确定)'
+    ACTION_CONFIRM_BY_MD5 = '计算MD5确认'
 
     def __init__(self, app, repository_name, instance_name, instance_path, parent=None):
         super().__init__(parent)
@@ -46,6 +50,8 @@ class SyncDialog(QDialog):
         self.plan = None
         self._worker = None
         self._progress_dialog = None
+        self._moves_by_source = {}
+        self._candidates_by_local_path = {}
         self.setWindowTitle(f'同步 - {repository_name}/{instance_name}')
         self.resize(860, 520)
 
@@ -69,6 +75,10 @@ class SyncDialog(QDialog):
             self.ACTION_COPY_FROM_OTHER,
             self.ACTION_UPDATE_MD5,
             self.ACTION_UPDATE_PLAIN,
+            self.ACTION_MOVE_LOCAL,
+            self.ACTION_RECORD_MOVE_CONFIRMED,
+            self.ACTION_RECORD_MOVE_UNCERTAIN,
+            self.ACTION_CONFIRM_BY_MD5,
         ], key=len)
         self.table.setColumnWidth(
             3, self.table.fontMetrics().horizontalAdvance(longest_action) + 48
@@ -106,7 +116,8 @@ class SyncDialog(QDialog):
         self._populate(plan)
         self.status_label.setText(
             f'新增 {len(plan.local_only)}，删除 {len(plan.db_only)}，'
-            f'修改 {len(plan.conflict)}，匹配 {plan.matched_count}'
+            f'修改 {len(plan.conflict)}，移动 {len(plan.moves_to_apply)}，'
+            f'疑似移动 {len(plan.move_candidates)}，匹配 {plan.matched_count}'
         )
         self.execute_button.setEnabled(True)
 
@@ -125,6 +136,47 @@ class SyncDialog(QDialog):
         self._add_rows('修改', sorted(plan.conflict), [
             self.ACTION_UPDATE_PLAIN, self.ACTION_UPDATE_MD5, self.ACTION_DELETE_LOCAL,
         ], default=self.ACTION_UPDATE_PLAIN)
+        self._add_move_rows(plan)
+
+    def _add_move_rows(self, plan):
+        self._moves_by_source = {}
+        self._candidates_by_local_path = {}
+        for move in plan.moves_to_apply:
+            self._moves_by_source[move.source_path] = move
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            check_item = QTableWidgetItem()
+            check_item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+            check_item.setCheckState(Qt.CheckState.Checked)
+            self.table.setItem(row, 0, check_item)
+            self.table.setItem(row, 1, QTableWidgetItem('移动'))
+            path_item = QTableWidgetItem(f'{move.source_path} -> {move.target_path}')
+            path_item.setData(Qt.ItemDataRole.UserRole, move.source_path)
+            self.table.setItem(row, 2, path_item)
+            combo = NoWheelComboBox()
+            combo.addItems([self.ACTION_MOVE_LOCAL])
+            self.table.setCellWidget(row, 3, combo)
+
+        for candidate in plan.move_candidates:
+            self._candidates_by_local_path[candidate.local_path] = candidate
+            actions = [self.ACTION_RECORD_MOVE_CONFIRMED, self.ACTION_RECORD_MOVE_UNCERTAIN]
+            if candidate.db_record.md5 != candidate.db_record.EMPTY_MD5:
+                actions.append(self.ACTION_CONFIRM_BY_MD5)
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            check_item = QTableWidgetItem()
+            check_item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+            check_item.setCheckState(Qt.CheckState.Unchecked)
+            self.table.setItem(row, 0, check_item)
+            self.table.setItem(row, 1, QTableWidgetItem('疑似移动'))
+            path_item = QTableWidgetItem(
+                f'{self.app.db.query_file_record_path(candidate.db_record)} -> {candidate.local_path}'
+            )
+            path_item.setData(Qt.ItemDataRole.UserRole, candidate.local_path)
+            self.table.setItem(row, 2, path_item)
+            combo = NoWheelComboBox()
+            combo.addItems(actions)
+            self.table.setCellWidget(row, 3, combo)
 
     def _add_rows(self, kind, paths, actions, default):
         for path in paths:
@@ -158,6 +210,10 @@ class SyncDialog(QDialog):
             'copy': [],
             'update_md5': [],
             'update_plain': [],
+            'move': [],
+            'record_move_confirmed': [],
+            'record_move_uncertain': [],
+            'confirm_by_md5': [],
         }
         for row in range(self.table.rowCount()):
             check_item = self.table.item(row, 0)
@@ -178,6 +234,15 @@ class SyncDialog(QDialog):
                     result['delete_db'].append(path)
                 else:
                     result['copy'].append(path)
+            elif kind == '移动':
+                result['move'].append(path)
+            elif kind == '疑似移动':
+                if action == self.ACTION_RECORD_MOVE_CONFIRMED:
+                    result['record_move_confirmed'].append(path)
+                elif action == self.ACTION_RECORD_MOVE_UNCERTAIN:
+                    result['record_move_uncertain'].append(path)
+                else:
+                    result['confirm_by_md5'].append(path)
             else:
                 if action == self.ACTION_UPDATE_MD5:
                     result['update_md5'].append(path)
@@ -288,6 +353,48 @@ class SyncDialog(QDialog):
         if selected['delete_local']:
             deleted = self.app.delete_local_files(plan.instance_path, selected['delete_local'])
             summary.append(f'删除本地文件 {deleted} 个')
+
+        if selected['move']:
+            moved = 0
+            for source_path in selected['move']:
+                move = self._moves_by_source[source_path]
+                if self.app.move_local_file(plan.instance_path, move.source_path, move.target_path):
+                    moved += 1
+            summary.append(f'移动本地文件 {moved} 个')
+
+        if selected['record_move_confirmed']:
+            for path in selected['record_move_confirmed']:
+                candidate = self._candidates_by_local_path[path]
+                self.app.record_file_move(
+                    instance, candidate.db_record, candidate.local_path, candidate.local_record, True
+                )
+            summary.append(f'记录移动(确定) {len(selected["record_move_confirmed"])} 条')
+
+        if selected['record_move_uncertain']:
+            for path in selected['record_move_uncertain']:
+                candidate = self._candidates_by_local_path[path]
+                self.app.record_file_move(
+                    instance, candidate.db_record, candidate.local_path, candidate.local_record, False
+                )
+            summary.append(f'记录移动(不确定) {len(selected["record_move_uncertain"])} 条')
+
+        if selected['confirm_by_md5']:
+            confirmed_count = 0
+            mismatched = []
+            for path in selected['confirm_by_md5']:
+                candidate = self._candidates_by_local_path[path]
+                if self.app.confirm_move_candidate_by_md5(
+                        plan.instance_path, candidate.db_record, candidate.local_path
+                ):
+                    self.app.record_file_move(
+                        instance, candidate.db_record, candidate.local_path, candidate.local_record, True
+                    )
+                    confirmed_count += 1
+                else:
+                    mismatched.append(path)
+            summary.append(f'MD5确认移动 {confirmed_count} 条')
+            if mismatched:
+                summary.append(f'{len(mismatched)} 条 MD5 不一致，未记录移动')
 
         empty_dirs = self.app.find_empty_dirs(plan.instance_path)
         summary_text = '\n'.join(summary) if summary else '没有需要执行的动作'

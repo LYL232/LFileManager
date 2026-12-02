@@ -3,6 +3,7 @@ import os
 
 import platform
 import time
+from dataclasses import dataclass
 from typing import Dict
 from error import DataError
 
@@ -126,4 +127,12 @@ class FileRecord:
         if not isinstance(other, FileRecord):
             return False
         return self.identity == other.identity
+
+
+@dataclass(slots=True)
+class FileMove:
+    """一条文件移动指针：旧文件记录被移动到新文件记录。"""
+    old_file_record_id: int
+    new_file_record_id: int
+    confirmed: bool
 
